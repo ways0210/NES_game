@@ -5,7 +5,7 @@ import SwiftNES
 
 /// Runs the NES core on a dedicated actor. The frame loop remains actor-isolated,
 /// avoiding the upstream SwiftNESRunner detached-task Sendable conflict.
-private actor NESGameRunner {
+actor NESGameRunner {
     private let emulator = NES()
     private var runningTask: Task<Void, Never>?
 
@@ -18,12 +18,12 @@ private actor NESGameRunner {
         emulator.setInputs(playerOne: buttons)
     }
 
-    func start() throws -> AsyncThrowingStream<NES.Frame, Error> {
+    func start() throws -> AsyncThrowingStream<NES.PPU.Frame, Error> {
         guard runningTask == nil else {
             throw NSError(domain: "NESGame", code: 1, userInfo: [NSLocalizedDescriptionKey: "游戏正在运行"])
         }
 
-        let (stream, continuation) = AsyncThrowingStream<NES.Frame, Error>.makeStream(
+        let (stream, continuation) = AsyncThrowingStream<NES.PPU.Frame, Error>.makeStream(
             bufferingPolicy: .bufferingNewest(1)
         )
 
@@ -123,16 +123,16 @@ final class GameRuntime: ObservableObject {
         Task { await runner.setInputs(buttons) }
     }
 
-    private static func makeImage(_ frame: NES.Frame) -> CGImage? {
+    private static func makeImage(_ frame: NES.PPU.Frame) -> CGImage? {
         let pixels = frame.toARGB()
         let data = pixels.withUnsafeBufferPointer { Data(buffer: $0) }
         guard let provider = CGDataProvider(data: data as CFData) else { return nil }
         return CGImage(
-            width: NES.Frame.width,
-            height: NES.Frame.height,
+            width: NES.PPU.Frame.width,
+            height: NES.PPU.Frame.height,
             bitsPerComponent: 8,
             bitsPerPixel: 32,
-            bytesPerRow: NES.Frame.width * 4,
+            bytesPerRow: NES.PPU.Frame.width * 4,
             space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
             provider: provider,
