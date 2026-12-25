@@ -751,7 +751,15 @@ struct LayoutPanelView: View {
     var body: some View {
         GeometryReader { proxy in
             ZStack {
-                Color.black.opacity(0.82).ignoresSafeArea()
+                // 使用当前游戏最后一帧作为底图；面板打开时游戏暂停，画面保持稳定。
+                ScreenSurface(
+                    image: runtime.frame,
+                    mode: settings.screenMode,
+                    smooth: settings.smoothPixels,
+                    isLoading: runtime.isLoading
+                )
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
 
                 editLayer(canvas: proxy.size)
 
