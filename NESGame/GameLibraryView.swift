@@ -160,8 +160,19 @@ struct GameLibraryView: View {
     @State private var selectedGame: LocalGame?
     @State private var errorMessage: String?
     @State private var importToast: String?
+    @State private var searchText = ""
 
     private let columns = [GridItem(.adaptive(minimum: 140), spacing: 12)]
+
+    /// 按名字或文件名过滤。
+    private var filteredGames: [LocalGame] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return library.games }
+        return library.games.filter {
+            $0.title.localizedCaseInsensitiveContains(query)
+                || $0.fileName.localizedCaseInsensitiveContains(query)
+        }
+    }
 
     private func showImportToast(_ text: String) {
         withAnimation(.easeInOut(duration: 0.15)) { importToast = text }
@@ -201,6 +212,33 @@ struct GameLibraryView: View {
                         }
                     }
 
+                    if !library.games.isEmpty {
+                        HStack(spacing: 8) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.5))
+                            TextField("搜索游戏", text: $searchText)
+                                .textFieldStyle(.plain)
+                                .autocorrectionDisabled()
+                                .textInputAutocapitalization(.never)
+                                .submitLabel(.search)
+                                .foregroundStyle(.white)
+                            if !searchText.isEmpty {
+                                Button {
+                                    searchText = ""
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.system(size: 15))
+                                        .foregroundStyle(.white.opacity(0.45))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(.white.opacity(0.08), in: Capsule())
+                    }
+
                     if library.games.isEmpty {
                         VStack(spacing: 14) {
                             Image(systemName: "gamecontroller")
@@ -217,10 +255,20 @@ struct GameLibraryView: View {
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .padding()
+                    } else if filteredGames.isEmpty {
+                        VStack(spacing: 10) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.system(size: 34))
+                                .foregroundStyle(.secondary)
+                            Text("没有找到「\(searchText)」")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                         ScrollView {
                             LazyVGrid(columns: columns, spacing: 12) {
-                                ForEach(library.games) { game in
+                                ForEach(filteredGames) { game in
                                     Button { selectedGame = game } label: {
                                         VStack(alignment: .leading, spacing: 6) {
                                             ZStack {
