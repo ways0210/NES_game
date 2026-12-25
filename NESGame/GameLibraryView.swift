@@ -109,15 +109,21 @@ struct GameLibraryView: View {
                     }
 
                     if library.games.isEmpty {
-                        ContentUnavailableView {
-                            Label("还没有游戏", systemImage: "gamecontroller")
-                        } description: {
+                        VStack(spacing: 14) {
+                            Image(systemName: "gamecontroller")
+                                .font(.system(size: 48))
+                                .foregroundStyle(.secondary)
+                            Text("还没有游戏")
+                                .font(.title3.weight(.semibold))
                             Text("导入自己拥有的 .nes 文件，游戏会保存在本机。")
-                        } actions: {
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
                             Button("选择 NES 文件") { showingImporter = true }
                                 .buttonStyle(.borderedProminent)
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .padding()
                     } else {
                         ScrollView {
                             LazyVGrid(columns: columns, spacing: 16) {
