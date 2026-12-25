@@ -4,9 +4,9 @@
  classes = {};
  objectVersion = 56;
  objects = {
-  A10000000000000000000001 = { isa = PBXBuildFile; fileRef = A10000000000000000000011; };
-  A10000000000000000000002 = { isa = PBXBuildFile; fileRef = A10000000000000000000012; };
-  A10000000000000000000003 = { isa = PBXBuildFile; fileRef = A10000000000000000000013; };
+  A10000000000000000000001 = { isa = PBXBuildFile; fileRef = A10000000000000000000004; };
+  A10000000000000000000002 = { isa = PBXBuildFile; fileRef = A10000000000000000000005; };
+  A10000000000000000000003 = { isa = PBXBuildFile; fileRef = A10000000000000000000006; };
   A10000000000000000000004 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NESGameApp.swift; sourceTree = "<group>"; };
   A10000000000000000000005 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameLibraryView.swift; sourceTree = "<group>"; };
   A10000000000000000000006 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameScreenView.swift; sourceTree = "<group>"; };
