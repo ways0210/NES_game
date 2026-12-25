@@ -391,6 +391,8 @@ final class GameRuntime: ObservableObject {
     private var comboMask: UInt8 = 0
     private var lastPushedMask: UInt8 = 0
     private var turboTick = 0
+    private var consecutiveBlankFrames = 0
+    private var blankFrameWarningShown = false
 
     init(game: LocalGame, romURL: URL) {
         let audioOutput = AudioOutput()
@@ -486,7 +488,7 @@ final class GameRuntime: ObservableObject {
                 self.isLoading = false
                 for try await next in stream {
                     if Task.isCancelled { break }
-                    self.frame = Self.makeImage(next)
+                    self.consumeFrame(next)
                 }
             } catch {
                 self.isLoading = false
@@ -535,7 +537,7 @@ final class GameRuntime: ObservableObject {
                 let stream = try await self.runner.start()
                 for try await next in stream {
                     if Task.isCancelled { break }
-                    self.frame = Self.makeImage(next)
+                    self.consumeFrame(next)
                 }
             } catch {
                 if !Task.isCancelled {
@@ -548,6 +550,8 @@ final class GameRuntime: ObservableObject {
     func restart() {
         frame = nil
         isLoading = true
+        consecutiveBlankFrames = 0
+        blankFrameWarningShown = false
         heldMask = 0
         turboMask = 0
         comboMask = 0
@@ -859,6 +863,29 @@ final class GameRuntime: ObservableObject {
     }
 
     // MARK: 帧转换
+
+    /// Detects a persistently flat output frame without treating a single
+    /// startup frame or a normal static title screen as a failure.
+    private func consumeFrame(_ frame: NES.PPU.Frame) {
+        var sampledColors = Set<UInt32>()
+        for index in stride(from: 0, to: frame.data.count, by: 16) {
+            sampledColors.insert(frame.data[index])
+            if sampledColors.count > 2 { break }
+        }
+
+        if sampledColors.count <= 2 {
+            consecutiveBlankFrames += 1
+        } else {
+            consecutiveBlankFrames = 0
+        }
+
+        if consecutiveBlankFrames >= 180 && !blankFrameWarningShown {
+            blankFrameWarningShown = true
+            statusMessage = "检测到画面连续约 3 秒几乎只有单一颜色，可能存在 Mapper、PPU 或启动兼容问题；这不代表 ROM 文件已损坏。"
+        }
+
+        self.frame = Self.makeImage(frame)
+    }
 
     private static func makeImage(_ frame: NES.PPU.Frame) -> CGImage? {
         let pixels = frame.toARGB()
