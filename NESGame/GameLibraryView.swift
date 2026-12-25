@@ -13,7 +13,10 @@ struct LocalGame: Identifiable, Codable, Hashable {
 final class GameLibrary: ObservableObject {
     @Published private(set) var games: [LocalGame] = []
 
-    init() { loadIndex() }
+    init() {
+        _ = gamesURL // 启动时就创建 Documents/NESGames，方便用户从「文件」App 手动放入 ROM。
+        loadIndex()
+    }
 
     // ROM 文件放 Documents，开启文件共享后可在「文件 App → 我的 iPhone」中访问。
     private var gamesURL: URL {
