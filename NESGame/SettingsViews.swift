@@ -114,6 +114,7 @@ struct GlobalSettingsView: View {
                         }
                     }
                     Toggle("按键震动反馈", isOn: binding(\.hapticsEnabled))
+                    Toggle("游戏声音", isOn: binding(\.soundEnabled))
                 } header: {
                     Text("手柄")
                 } footer: {

@@ -1,13 +1,152 @@
 import SwiftUI
 import UIKit
 import CoreGraphics
+import AVFoundation
 import SwiftNES
+
+
+// MARK: - 声音输出
+
+/// 极简单生产者/单消费者环形缓冲：模拟器线程写，音频回调读。
+final class AudioRingBuffer: @unchecked Sendable {
+    private let capacity: Int
+    private var storage: [Float]
+    private var readIndex = 0
+    private var writeIndex = 0
+    private let lock = NSLock()
+
+    init(capacity: Int) {
+        self.capacity = capacity
+        self.storage = [Float](repeating: 0, count: capacity)
+    }
+
+    func write(_ samples: [Float]) {
+        guard !samples.isEmpty else { return }
+        lock.lock()
+        var index = 0
+        while index < samples.count {
+            storage[writeIndex] = samples[index]
+            writeIndex += 1
+            if writeIndex == capacity { writeIndex = 0 }
+            if writeIndex == readIndex {
+                readIndex += 1
+                if readIndex == capacity { readIndex = 0 }
+            }
+            index += 1
+        }
+        lock.unlock()
+    }
+
+    func read(into pointer: UnsafeMutablePointer<Float>, count: Int) {
+        lock.lock()
+        var available = writeIndex - readIndex
+        if available < 0 { available += capacity }
+        let toCopy = min(count, available)
+        var index = 0
+        while index < toCopy {
+            pointer[index] = storage[readIndex]
+            readIndex += 1
+            if readIndex == capacity { readIndex = 0 }
+            index += 1
+        }
+        while index < count {
+            pointer[index] = 0
+            index += 1
+        }
+        lock.unlock()
+    }
+
+    func clear() {
+        lock.lock()
+        readIndex = 0
+        writeIndex = 0
+        lock.unlock()
+    }
+}
+
+/// 用 AVAudioEngine 把内核吐出来的 PCM 播出来。
+final class AudioOutput: @unchecked Sendable {
+    private let engine = AVAudioEngine()
+    private let ring = AudioRingBuffer(capacity: 32_768)
+    private var sourceNode: AVAudioSourceNode?
+    private(set) var sampleRate: Double = APU.defaultSampleRate
+    private(set) var isRunning = false
+    private var muted = false
+    private var sessionActive = false
+
+    func start() {
+        guard !isRunning else { return }
+        let session = AVAudioSession.sharedInstance()
+        if !sessionActive {
+            // 用 ambient：跟静音键联动，也不会打断别的 App 的音乐。
+            try? session.setCategory(.ambient, mode: .default, options: [.mixWithOthers])
+            try? session.setActive(true)
+            sessionActive = true
+        }
+        let rate = session.sampleRate > 8_000 ? session.sampleRate : APU.defaultSampleRate
+        sampleRate = rate
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1) else { return }
+
+        let node = AVAudioSourceNode(format: format) { [weak self] _, _, frameCount, audioBufferList -> OSStatus in
+            let buffers = UnsafeMutableAudioBufferListPointer(audioBufferList)
+            let frames = Int(frameCount)
+            for buffer in buffers {
+                guard let data = buffer.mData else { continue }
+                let pointer = data.assumingMemoryBound(to: Float.self)
+                if let self {
+                    self.ring.read(into: pointer, count: frames)
+                } else {
+                    pointer.update(repeating: 0, count: frames)
+                }
+            }
+            return noErr
+        }
+
+        engine.attach(node)
+        engine.connect(node, to: engine.mainMixerNode, format: format)
+        engine.mainMixerNode.outputVolume = muted ? 0 : 1
+        do {
+            try engine.start()
+        } catch {
+            engine.detach(node)
+            return
+        }
+        sourceNode = node
+        isRunning = true
+    }
+
+    func stop() {
+        guard isRunning else { return }
+        engine.stop()
+        if let node = sourceNode {
+            engine.detach(node)
+            sourceNode = nil
+        }
+        ring.clear()
+        isRunning = false
+        if sessionActive {
+            try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+            sessionActive = false
+        }
+    }
+
+    func setMuted(_ value: Bool) {
+        muted = value
+        engine.mainMixerNode.outputVolume = value ? 0 : 1
+    }
+
+    func push(_ samples: [Float]) {
+        guard isRunning, !muted else { return }
+        ring.write(samples)
+    }
+}
 
 // MARK: - 模拟器运行时
 
 /// 在独立 actor 上跑 NES 内核，帧循环不阻塞界面。
 actor NESGameRunner {
     private let emulator = NES()
+    private let audio: AudioOutput
     private var loopTask: Task<Void, Never>?
     private var romBytes: [UInt8] = []
     private var inputLog: [UInt8] = []
@@ -15,11 +154,16 @@ actor NESGameRunner {
     private var isPaused = false
     private var isFastForward = false
 
+    init(audio: AudioOutput) {
+        self.audio = audio
+    }
+
     /// 载入 ROM（每次都会重置内核与帧日志）。
     func load(romBytes bytes: [UInt8]) throws {
         let cartridge = try NES.Cartridge(bytes: bytes)
         self.romBytes = bytes
         emulator.load(cartridge: cartridge)
+        emulator.configureAudio(sampleRate: audio.sampleRate)
         inputLog.removeAll(keepingCapacity: true)
         pendingButtons = 0
         isPaused = false
@@ -58,6 +202,7 @@ actor NESGameRunner {
             pendingButtons = raw
             emulator.setInputs(playerOne: NES.Controller.Button(rawValue: raw))
             _ = try emulator.stepFrame()
+            _ = emulator.apu.takeAudioSamples()
             inputLog.append(raw)
             index += 1
             if index % 240 == 0 {
@@ -109,6 +254,12 @@ actor NESGameRunner {
 
                 emulator.setInputs(playerOne: NES.Controller.Button(rawValue: pendingButtons))
                 let frame = try emulator.stepFrame()
+
+                // 把这一帧的音频丢给播放器；快进时不播（会糊成噪音），但仍然要取走。
+                let samples = emulator.apu.takeAudioSamples()
+                if !samples.isEmpty, !isFastForward {
+                    audio.push(samples)
+                }
 
                 // 快进同样要记日志，否则存档回放到这一段进度就对不上了。
                 if inputLog.count < 3_600_000 {
@@ -168,11 +319,13 @@ final class GameRuntime: ObservableObject {
     @Published var isFastForward = false
     @Published var cheats: [CheatEntry] = []
     @Published var autoSaveAvailable = false
+    @Published var soundEnabled = true
 
     let game: LocalGame
     let romURL: URL
 
-    private let runner = NESGameRunner()
+    private let audio: AudioOutput
+    private let runner: NESGameRunner
     private var romBytes: [UInt8] = []
     private var patchedBytes: [UInt8] = []
     private var playTask: Task<Void, Never>?
@@ -186,8 +339,19 @@ final class GameRuntime: ObservableObject {
     private var turboTick = 0
 
     init(game: LocalGame, romURL: URL) {
+        let audioOutput = AudioOutput()
+        self.audio = audioOutput
+        self.runner = NESGameRunner(audio: audioOutput)
         self.game = game
         self.romURL = romURL
+        self.soundEnabled = SettingsStore.shared.settings.soundEnabled
+    }
+
+    func toggleSound() {
+        let next = !soundEnabled
+        soundEnabled = next
+        SettingsStore.shared.update { $0.soundEnabled = next }
+        audio.setMuted(!next)
     }
 
     var hasPatchedROM: Bool {
@@ -218,6 +382,9 @@ final class GameRuntime: ObservableObject {
         startAutoSaveLoop()
 
         let settings = SettingsStore.shared.settings
+        audio.setMuted(!settings.soundEnabled)
+        soundEnabled = settings.soundEnabled
+        audio.start()
         if settings.launchAction == .resume,
            let log = SaveStateStore.shared.load(
                key: game.storedName,
@@ -232,6 +399,7 @@ final class GameRuntime: ObservableObject {
     }
 
     func shutdown() {
+        audio.stop()
         ticker?.cancel()
         ticker = nil
         autoSaveTask?.cancel()
@@ -1182,6 +1350,10 @@ struct ToolsBar: View {
                     toolIcon("快速读档", icon: "square.and.arrow.up") { runtime.load(slot: 1) }
                     toolIcon("快速存档", icon: "square.and.arrow.down") { runtime.quickSave(slot: 1) }
                     toolIcon("重新加载", icon: "arrow.clockwise", action: onReload)
+                    toolIcon(runtime.soundEnabled ? "声音开" : "声音关",
+                             icon: runtime.soundEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill") {
+                        runtime.toggleSound()
+                    }
                     toolIcon("震动", icon: "iphone.radiowaves.left.and.right") { toggleHaptics() }
                     toolIcon("退出", icon: "power", action: onExit)
                 }

@@ -181,6 +181,8 @@ struct CheatPanelView: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var entries: [CheatEntry] = []
+    @State private var showAddForm = false
+    @State private var showLibrary = false
     @State private var draftCode = ""
     @State private var draftName = ""
     @State private var useManual = false
@@ -193,20 +195,36 @@ struct CheatPanelView: View {
     var body: some View {
         PanelShell(title: "金手指", onClose: { dismiss() }) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    inputCard
-
+                VStack(alignment: .leading, spacing: 12) {
                     if entries.isEmpty {
-                        Text("还没有金手指。输入 6 位或 8 位 Game Genie 码就能加。")
+                        Text("还没有金手指。点下面的「内置码库」可以直接挑，或者自己加。")
                             .font(.footnote)
                             .foregroundStyle(.white.opacity(0.6))
+                            .padding(.vertical, 6)
                     } else {
                         ForEach(entries) { entry in
                             row(entry)
                         }
                     }
 
-                    Text("⚠️ 作弊可能导致游戏异常。开关修改后会自动重新加载游戏。")
+                    HStack(spacing: 10) {
+                        actionButton("内置码库", icon: "books.vertical.fill") {
+                            showLibrary = true
+                        }
+                        actionButton(showAddForm ? "收起输入" : "自己添加", icon: showAddForm ? "chevron.up" : "plus") {
+                            withAnimation(.easeInOut(duration: 0.16)) {
+                                showAddForm.toggle()
+                            }
+                        }
+                    }
+                    .padding(.top, 4)
+
+                    if showAddForm {
+                        inputCard
+                            .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
+
+                    Text("⚠️ 作弊可能导致游戏异常。开关一改会自动重新加载游戏。")
                         .font(.caption)
                         .foregroundStyle(.orange.opacity(0.9))
                         .padding(.top, 4)
@@ -217,6 +235,58 @@ struct CheatPanelView: View {
         .onAppear {
             entries = runtime.cheats
         }
+        .sheet(isPresented: $showLibrary) {
+            CheatPresetSheet(addedCodes: Set(entries.map { displayName($0) })) { preset in
+                addPreset(preset)
+            }
+        }
+    }
+
+    // MARK: 列表行（名字 + 右边开关）
+
+    private func row(_ entry: CheatEntry) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(entry.name.isEmpty ? displayName(entry) : entry.name)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                Text(displayName(entry))
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.5))
+            }
+
+            Spacer(minLength: 8)
+
+            Text(entry.enabled ? "开启" : "关闭")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(entry.enabled ? .green : .white.opacity(0.45))
+
+            Toggle("", isOn: Binding(
+                get: { entry.enabled },
+                set: { newValue in toggle(entry, enabled: newValue) }
+            ))
+            .labelsHidden()
+            .tint(.green)
+
+            Menu {
+                Button("删除", role: .destructive) { remove(entry) }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.5))
+                    .frame(width: 26, height: 34)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(entry.enabled ? Color.green.opacity(0.12) : Color.white.opacity(0.05))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(entry.enabled ? Color.green.opacity(0.45) : Color.white.opacity(0.08), lineWidth: 1)
+                )
+        )
     }
 
     private var inputCard: some View {
@@ -267,7 +337,7 @@ struct CheatPanelView: View {
             Button {
                 addEntry()
             } label: {
-                Text("添加金手指")
+                Text("添加")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
@@ -279,40 +349,23 @@ struct CheatPanelView: View {
         .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14))
     }
 
-    private func row(_ entry: CheatEntry) -> some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(entry.name.isEmpty ? displayName(entry) : entry.name)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.white)
-                Text(displayName(entry))
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.55))
+    private func actionButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 12, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold))
             }
-            Spacer()
-            Toggle("", isOn: Binding(
-                get: { entry.enabled },
-                set: { newValue in
-                    toggle(entry, enabled: newValue)
-                }
-            ))
-            .labelsHidden()
-            .tint(.green)
-
-            Button {
-                remove(entry)
-            } label: {
-                Image(systemName: "trash")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.7))
-                    .frame(width: 34, height: 34)
-                    .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-            }
-            .buttonStyle(.plain)
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+            .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
         }
-        .padding(12)
-        .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+        .buttonStyle(.plain)
     }
+
+    // MARK: 数据
 
     private func displayName(_ entry: CheatEntry) -> String {
         switch entry.kind {
@@ -370,6 +423,18 @@ struct CheatPanelView: View {
 
         draftCode = ""
         draftName = ""
+        errorText = nil
+    }
+
+    private func addPreset(_ preset: CheatPreset) {
+        guard !entries.contains(where: { displayName($0) == preset.code }) else { return }
+        var entry = CheatEntry(kind: .gameGenie)
+        entry.code = preset.code
+        entry.name = preset.name
+        entry.enabled = true
+        guard (try? GameGenie.patch(for: entry)) != nil else { return }
+        entries.append(entry)
+        runtime.updateCheats(entries, restart: true)
     }
 
     private func toggle(_ entry: CheatEntry, enabled: Bool) {
@@ -381,6 +446,63 @@ struct CheatPanelView: View {
     private func remove(_ entry: CheatEntry) {
         entries.removeAll { $0.id == entry.id }
         runtime.updateCheats(entries, restart: true)
+    }
+}
+
+/// 内置码库：按游戏分组，点一下就能加进来，加完再自己开关。
+struct CheatPresetSheet: View {
+    let addedCodes: Set<String>
+    let onPick: (CheatPreset) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(CheatPresetLibrary.games, id: \.self) { game in
+                    Section(game) {
+                        ForEach(CheatPresetLibrary.presets(for: game)) { preset in
+                            Button {
+                                onPick(preset)
+                                dismiss()
+                            } label: {
+                                HStack(spacing: 12) {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(preset.name)
+                                            .font(.system(size: 15, weight: .semibold))
+                                            .foregroundStyle(.primary)
+                                        Text("\(preset.code) · \(preset.note)")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    if addedCodes.contains(preset.code) {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .foregroundStyle(.green)
+                                    } else {
+                                        Image(systemName: "plus.circle")
+                                            .foregroundStyle(.blue)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Section {
+                    Text("码库只放能核对过的经典码。你要的游戏没在里面的话，把码发我，我加进去。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("内置码库")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+        }
     }
 }
 
@@ -396,6 +518,7 @@ struct LayoutPanelView: View {
     @State private var selected: PadElement?
     @State private var dragOrigin: PadPlacement?
     @State private var showCombos = false
+    @State private var collapsed = false
 
     private var layout: PadLayout {
         get { settings.layout }
@@ -411,8 +534,13 @@ struct LayoutPanelView: View {
 
                 VStack(spacing: 0) {
                     topBar
+                    adjustmentCard
                     Spacer()
-                    bottomPanel
+                    Text("调节条放上面了，下面的按键都能直接拖着调")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.white.opacity(0.45))
+                        .padding(.bottom, 8)
+                        .allowsHitTesting(false)
                 }
             }
         }
@@ -553,17 +681,17 @@ struct LayoutPanelView: View {
         )
     }
 
-    // MARK: 底部调节
+    // MARK: 顶部调节卡
 
-    private var bottomPanel: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if let current = selected {
-                HStack {
+    /// 调节卡固定在顶部：底部整片留给按键，屏幕最下面的键也能拖。
+    private var adjustmentCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                if let current = selected {
                     Text("已选中：\(current.title)")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(.white)
-                    Spacer()
-                    Button("取消选中") { self.selected = nil }
+                    Button("取消") { self.selected = nil }
                         .font(.system(size: 12))
                         .foregroundStyle(.white.opacity(0.7))
                     Button("隐藏") {
@@ -575,61 +703,83 @@ struct LayoutPanelView: View {
                     }
                     .font(.system(size: 12))
                     .foregroundStyle(.orange)
+                } else {
+                    Text("点一下按键单独调，不选则调整体")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.white.opacity(0.75))
                 }
 
-                sliderRow(
-                    title: "这个键的大小",
-                    value: Binding(
-                        get: { layout.placement(for: current).scale },
-                        set: { newValue in
-                            var placement = layout.placement(for: current)
-                            placement.scale = newValue
-                            layout.setPlacement(placement, for: current)
-                        }
-                    ),
-                    range: 0.5...1.8
-                )
-            } else {
-                Text("点一下按键可以单独调，不选中则调整体")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.white.opacity(0.75))
-                sliderRow(
-                    title: "整体大小",
-                    value: Binding(
-                        get: { layout.globalScale },
-                        set: { settings.layout.globalScale = $0 }
-                    ),
-                    range: 0.7...1.5
-                )
+                Spacer()
+
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        collapsed.toggle()
+                    }
+                } label: {
+                    Image(systemName: collapsed ? "chevron.down.circle.fill" : "chevron.up.circle.fill")
+                        .font(.system(size: 20))
+                        .foregroundStyle(.white.opacity(0.75))
+                }
+                .buttonStyle(.plain)
             }
 
-            sliderRow(
-                title: "透明度",
-                value: Binding(
-                    get: { layout.opacity },
-                    set: { settings.layout.opacity = $0 }
-                ),
-                range: 0.2...1.0
-            )
+            if !collapsed {
+                if let current = selected {
+                    sliderRow(
+                        title: "这个键大小",
+                        value: Binding(
+                            get: { layout.placement(for: current).scale },
+                            set: { newValue in
+                                var placement = layout.placement(for: current)
+                                placement.scale = newValue
+                                layout.setPlacement(placement, for: current)
+                            }
+                        ),
+                        range: 0.5...1.8
+                    )
+                } else {
+                    sliderRow(
+                        title: "整体大小",
+                        value: Binding(
+                            get: { layout.globalScale },
+                            set: { settings.layout.globalScale = $0 }
+                        ),
+                        range: 0.7...1.5
+                    )
+                }
 
-            HStack(spacing: 10) {
-                toggleChip("连发键", isOn: layout.showTurbo) {
-                    settings.layout.showTurbo.toggle()
-                    onChange()
+                sliderRow(
+                    title: "透明度",
+                    value: Binding(
+                        get: { layout.opacity },
+                        set: { settings.layout.opacity = $0 }
+                    ),
+                    range: 0.2...1.0
+                )
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        toggleChip("连发键", isOn: layout.showTurbo) {
+                            settings.layout.showTurbo.toggle()
+                            onChange()
+                        }
+                        toggleChip("选择/开始", isOn: layout.showSelectStart) {
+                            settings.layout.showSelectStart.toggle()
+                            onChange()
+                        }
+                        toggleChip("快进", isOn: layout.showFast) {
+                            settings.layout.showFast.toggle()
+                            onChange()
+                        }
+                        menuChip
+                    }
                 }
-                toggleChip("选择/开始", isOn: layout.showSelectStart) {
-                    settings.layout.showSelectStart.toggle()
-                    onChange()
-                }
-                toggleChip("快进", isOn: layout.showFast) {
-                    settings.layout.showFast.toggle()
-                    onChange()
-                }
-                menuChip
             }
         }
-        .padding(16)
-        .background(.black.opacity(0.85))
+        .padding(14)
+        .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
         .onDisappear { onChange() }
     }
 

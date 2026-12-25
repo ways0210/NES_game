@@ -168,11 +168,11 @@ enum PadElement: String, Codable, CaseIterable, Identifiable {
         case .turboB:
             return PadPlacement(x: 0.83, y: 0.53, scale: 0.82)
         case .select:
-            return PadPlacement(x: 0.44, y: 0.88, scale: 0.62)
+            return PadPlacement(x: 0.38, y: 0.90, scale: 0.62)
         case .start:
-            return PadPlacement(x: 0.56, y: 0.88, scale: 0.62)
+            return PadPlacement(x: 0.50, y: 0.90, scale: 0.62)
         case .fast:
-            return PadPlacement(x: 0.68, y: 0.88, scale: 0.62)
+            return PadPlacement(x: 0.62, y: 0.90, scale: 0.62)
         }
     }
 }
@@ -266,6 +266,21 @@ struct PadLayout: Codable {
         self.combos = []
     }
 
+    /// 少一个字段也别把整套调好的布局丢掉。
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let fallback = PadLayout()
+        self.placements = (try? container.decodeIfPresent([String: PadPlacement].self, forKey: .placements)) ?? fallback.placements
+        self.globalScale = (try? container.decodeIfPresent(Double.self, forKey: .globalScale)) ?? fallback.globalScale
+        self.opacity = (try? container.decodeIfPresent(Double.self, forKey: .opacity)) ?? fallback.opacity
+        self.dpadStyle = (try? container.decodeIfPresent(DPadStyle.self, forKey: .dpadStyle)) ?? fallback.dpadStyle
+        self.turboRate = (try? container.decodeIfPresent(TurboRate.self, forKey: .turboRate)) ?? fallback.turboRate
+        self.showTurbo = (try? container.decodeIfPresent(Bool.self, forKey: .showTurbo)) ?? fallback.showTurbo
+        self.showSelectStart = (try? container.decodeIfPresent(Bool.self, forKey: .showSelectStart)) ?? fallback.showSelectStart
+        self.showFast = (try? container.decodeIfPresent(Bool.self, forKey: .showFast)) ?? fallback.showFast
+        self.combos = (try? container.decodeIfPresent([ComboConfig].self, forKey: .combos)) ?? fallback.combos
+    }
+
     func placement(for element: PadElement) -> PadPlacement {
         placements[element.rawValue] ?? element.defaultPlacement()
     }
@@ -353,6 +368,7 @@ struct AppSettings: Codable {
     var autoSavePolicy: AutoSavePolicy
     var autoSaveInterval: Double
     var hapticsEnabled: Bool
+    var soundEnabled: Bool
     var showScreenOverlayHint: Bool
 
     init() {
@@ -363,7 +379,23 @@ struct AppSettings: Codable {
         self.autoSavePolicy = .exitOnly
         self.autoSaveInterval = 60
         self.hapticsEnabled = true
+        self.soundEnabled = true
         self.showScreenOverlayHint = false
+    }
+
+    /// 老版本存下的设置里没有新字段，缺什么就补默认值，别把整份设置丢掉。
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let fallback = AppSettings()
+        self.screenMode = (try? container.decodeIfPresent(ScreenMode.self, forKey: .screenMode)) ?? fallback.screenMode
+        self.smoothPixels = (try? container.decodeIfPresent(Bool.self, forKey: .smoothPixels)) ?? fallback.smoothPixels
+        self.layout = (try? container.decodeIfPresent(PadLayout.self, forKey: .layout)) ?? fallback.layout
+        self.launchAction = (try? container.decodeIfPresent(LaunchAction.self, forKey: .launchAction)) ?? fallback.launchAction
+        self.autoSavePolicy = (try? container.decodeIfPresent(AutoSavePolicy.self, forKey: .autoSavePolicy)) ?? fallback.autoSavePolicy
+        self.autoSaveInterval = (try? container.decodeIfPresent(Double.self, forKey: .autoSaveInterval)) ?? fallback.autoSaveInterval
+        self.hapticsEnabled = (try? container.decodeIfPresent(Bool.self, forKey: .hapticsEnabled)) ?? fallback.hapticsEnabled
+        self.soundEnabled = (try? container.decodeIfPresent(Bool.self, forKey: .soundEnabled)) ?? fallback.soundEnabled
+        self.showScreenOverlayHint = (try? container.decodeIfPresent(Bool.self, forKey: .showScreenOverlayHint)) ?? fallback.showScreenOverlayHint
     }
 }
 
@@ -668,6 +700,70 @@ final class CheatStore {
     private func persist() {
         guard let data = try? JSONEncoder().encode(cache) else { return }
         try? data.write(to: fileURL, options: .atomic)
+    }
+}
+
+
+// MARK: - 内置码库
+
+/// 内置的一条示例金手指。只放能交叉核对过的码，标清楚来源，随时可删。
+struct CheatPreset: Identifiable {
+    let id: String
+    let game: String
+    let name: String
+    let code: String
+    let note: String
+}
+
+enum CheatPresetLibrary {
+    static let all: [CheatPreset] = [
+        CheatPreset(
+            id: "smb-lives",
+            game: "超级马里奥兄弟",
+            name: "无限生命",
+            code: "SXIOPO",
+            note: "马里奥和路易都是无限条命"
+        ),
+        CheatPreset(
+            id: "drmario-row",
+            game: "俄罗斯方块医生 Dr. Mario",
+            name: "三色即可消行",
+            code: "ZEXPYGLA",
+            note: "一行只要三个同色就能消"
+        ),
+        CheatPreset(
+            id: "gnc-weapon",
+            game: "魔界村 Ghosts 'n Goblins",
+            name: "开局特殊武器",
+            code: "GOSSIP",
+            note: "出生自带一种奇特武器"
+        ),
+        CheatPreset(
+            id: "smb2-lives",
+            game: "超级马里奥 USA",
+            name: "无限生命",
+            code: "SZNESXVK",
+            note: "美版超级马里奥 2"
+        ),
+        CheatPreset(
+            id: "smb-big",
+            game: "超级马里奥兄弟",
+            name: "保持变大形态",
+            code: "AATLGZ",
+            note: "配合 SZLIVO 一起用更稳"
+        )
+    ]
+
+    static var games: [String] {
+        var seen: [String] = []
+        for preset in all where !seen.contains(preset.game) {
+            seen.append(preset.game)
+        }
+        return seen
+    }
+
+    static func presets(for game: String) -> [CheatPreset] {
+        all.filter { $0.game == game }
     }
 }
 
