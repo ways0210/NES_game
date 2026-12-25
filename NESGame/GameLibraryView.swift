@@ -7,6 +7,21 @@ struct LocalGame: Identifiable, Codable, Hashable {
     var title: String
     var fileName: String
     var storedName: String
+    var importedAt: Date? = Date()
+}
+
+enum GameSortOrder: String, CaseIterable, Identifiable {
+    case newest, oldest, nameAZ, nameZA
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .newest: return "导入时间：新到旧"
+        case .oldest: return "导入时间：旧到新"
+        case .nameAZ: return "名称：A–Z"
+        case .nameZA: return "名称：Z–A"
+        }
+    }
 }
 
 @MainActor
@@ -85,7 +100,8 @@ final class GameLibrary: ObservableObject {
         let game = LocalGame(
             title: title.isEmpty ? "未命名游戏" : title,
             fileName: originalName,
-            storedName: safeName
+            storedName: safeName,
+            importedAt: Date()
         )
         games.insert(game, at: 0)
         saveIndex()
@@ -125,14 +141,41 @@ final class GameLibrary: ObservableObject {
             guard let data = try? Data(contentsOf: url),
                   data.count >= 16,
                   data.prefix(4) == Data([0x4E, 0x45, 0x53, 0x1A]) else { continue }
+            let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+            let importedAt = (attributes?[.creationDate] as? Date)
+                ?? (attributes?[.modificationDate] as? Date)
+                ?? Date.distantPast
             loaded.append(LocalGame(
                 title: url.deletingPathExtension().lastPathComponent,
                 fileName: url.lastPathComponent,
-                storedName: url.lastPathComponent
+                storedName: url.lastPathComponent,
+                importedAt: importedAt
             ))
         }
 
+        // 旧版索引没有导入时间：用文件创建/修改时间补齐，避免升级后排序丢失。
+        for index in loaded.indices where loaded[index].importedAt == nil {
+            let url = romURL(for: loaded[index])
+            let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+            loaded[index].importedAt = (attributes?[.creationDate] as? Date)
+                ?? (attributes?[.modificationDate] as? Date)
+                ?? Date.distantPast
+        }
         games = loaded
+        saveIndex()
+    }
+
+    func rename(_ game: LocalGame, to newTitle: String) {
+        let cleaned = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, let index = games.firstIndex(where: { $0.id == game.id }) else { return }
+        // 名称只保存为不带扩展名的显示标题，ROM 文件及其 .nes 后缀完全不动。
+        let suffix = ".\\(URL(fileURLWithPath: game.fileName).pathExtension)"
+        let title = cleaned.lowercased().hasSuffix(suffix.lowercased())
+            ? String(cleaned.dropLast(suffix.count))
+            : cleaned
+        let finalTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !finalTitle.isEmpty else { return }
+        games[index].title = finalTitle
         saveIndex()
     }
 
@@ -161,14 +204,28 @@ struct GameLibraryView: View {
     @State private var errorMessage: String?
     @State private var importToast: String?
     @State private var searchText = ""
+    @State private var sortOrder: GameSortOrder = .newest
+    @State private var renamingGame: LocalGame?
 
     private let columns = [GridItem(.adaptive(minimum: 140), spacing: 12)]
 
     /// 按名字或文件名过滤。
     private var filteredGames: [LocalGame] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return library.games }
-        return library.games.filter {
+        let ordered = library.games.sorted { lhs, rhs in
+            switch sortOrder {
+            case .newest:
+                return (lhs.importedAt ?? .distantPast) > (rhs.importedAt ?? .distantPast)
+            case .oldest:
+                return (lhs.importedAt ?? .distantPast) < (rhs.importedAt ?? .distantPast)
+            case .nameAZ:
+                return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
+            case .nameZA:
+                return lhs.title.localizedStandardCompare(rhs.title) == .orderedDescending
+            }
+        }
+        guard !query.isEmpty else { return ordered }
+        return ordered.filter {
             $0.title.localizedCaseInsensitiveContains(query)
                 || $0.fileName.localizedCaseInsensitiveContains(query)
         }
@@ -197,6 +254,19 @@ struct GameLibraryView: View {
                             Text("离线红白机游戏厅").font(.subheadline).foregroundStyle(.secondary)
                         }
                         Spacer()
+                        Menu {
+                            Picker("排序方式", selection: $sortOrder) {
+                                ForEach(GameSortOrder.allCases) { order in
+                                    Text(order.title).tag(order)
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "arrow.up.arrow.down")
+                                .font(.headline)
+                                .foregroundStyle(.white.opacity(0.85))
+                                .frame(width: 46, height: 46)
+                                .background(.white.opacity(0.12), in: Circle())
+                        }
                         Button { showingSettings = true } label: {
                             Image(systemName: "gearshape.fill")
                                 .font(.headline)
@@ -293,6 +363,11 @@ struct GameLibraryView: View {
                                     }
                                     .buttonStyle(.plain)
                                     .contextMenu {
+                                        Button {
+                                            renamingGame = game
+                                        } label: {
+                                            Label("自定义名称", systemImage: "pencil")
+                                        }
                                         Button(role: .destructive) { library.delete(game) } label: {
                                             Label("删除游戏", systemImage: "trash")
                                         }
@@ -321,6 +396,11 @@ struct GameLibraryView: View {
             .sheet(isPresented: $showingSettings) {
                 GlobalSettingsView()
             }
+            .sheet(item: $renamingGame) { game in
+                RenameGameSheet(game: game) { newTitle in
+                    library.rename(game, to: newTitle)
+                }
+            }
             .sheet(isPresented: $showingImporter) {
                 NESDocumentPicker { urls in
                     var failures: [String] = []
@@ -348,6 +428,53 @@ struct GameLibraryView: View {
                 GameScreenView(game: game, romURL: library.romURL(for: game))
             }
         }
+    }
+}
+
+private struct RenameGameSheet: View {
+    let game: LocalGame
+    let onSave: (String) -> Void
+    @Environment(\\.dismiss) private var dismiss
+    @State private var title: String
+
+    init(game: LocalGame, onSave: @escaping (String) -> Void) {
+        self.game = game
+        self.onSave = onSave
+        _title = State(initialValue: game.title)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("游戏显示名称") {
+                    HStack(spacing: 6) {
+                        TextField("输入名称", text: $title)
+                            .textInputAutocapitalization(.never)
+                        Text(".\\(URL(fileURLWithPath: game.fileName).pathExtension)")
+                            .foregroundStyle(.secondary)
+                            .fixedSize()
+                    }
+                    Text("只修改游戏库中的显示名称，不会重命名 ROM 文件。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("自定义名称")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        onSave(title)
+                        dismiss()
+                    }
+                    .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+        .presentationDetents([.medium])
     }
 }
 
