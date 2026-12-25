@@ -317,33 +317,38 @@ private struct GameCoverView: View {
     @State private var isLoading = false
 
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 12)
-                .fill(LinearGradient(
-                    colors: [.indigo.opacity(0.8), .purple.opacity(0.65)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ))
+        GeometryReader { geometry in
+            ZStack {
+                RoundedRectangle(cornerRadius: 12)
+                    .fill(LinearGradient(
+                        colors: [.indigo.opacity(0.8), .purple.opacity(0.65)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ))
 
-            if let cover {
-                Image(uiImage: cover)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                Image(systemName: "gamecontroller.fill")
-                    .font(.system(size: 30))
-                    .foregroundStyle(.white.opacity(0.9))
-                if isLoading {
-                    ProgressView()
-                        .tint(.white)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                        .padding(8)
+                if let cover {
+                    Image(uiImage: cover)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                        .clipped()
+                } else {
+                    Image(systemName: "gamecontroller.fill")
+                        .font(.system(size: 30))
+                        .foregroundStyle(.white.opacity(0.9))
+                    if isLoading {
+                        ProgressView()
+                            .tint(.white)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                            .padding(8)
+                    }
                 }
             }
+            .frame(width: geometry.size.width, height: geometry.size.height)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
         }
+        .frame(height: 150)
         .frame(maxWidth: .infinity)
-        .frame(height: 168)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
         .task(id: keyword) {
             guard !keyword.isEmpty else { return }
             isLoading = true
