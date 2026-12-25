@@ -393,6 +393,38 @@ enum NESDiagnosticLog {
         try? FileManager.default.removeItem(at: activeSessionURL)
     }
 
+    static var historyText: String {
+        (try? String(contentsOf: logURL, encoding: .utf8)) ?? "暂无诊断事件"
+    }
+
+    static var hasActiveSession: Bool {
+        FileManager.default.fileExists(atPath: activeSessionURL.path)
+    }
+
+    static var settingsReport: String {
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "未知"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "未知"
+        let device = "设备：\(UIDevice.current.model) · iOS \(UIDevice.current.systemVersion)"
+        let session = hasActiveSession
+            ? "会话状态：存在未结束的游戏会话（如果这是重新打开 App 后看到的，可能是上次异常退出）"
+            : "会话状态：正常，无未结束标记"
+        return """
+        NES GAME 诊断记录
+        App：\(version) (\(build))
+        \(device)
+        \(session)
+
+        最近事件：
+        \(historyText)
+
+        说明：记录保存在本机。分享时才会交给你选择的分享目标；报告不包含 ROM 文件内容。
+        """
+    }
+
+    static func clearHistory() {
+        try? FileManager.default.removeItem(at: logURL)
+    }
+
     static func append(_ event: String, game: String, fileName: String, bytes: [UInt8], error: String? = nil) {
         let details = romDetails(bytes)
         let errorText = error.map { " | 错误：\($0)" } ?? ""
