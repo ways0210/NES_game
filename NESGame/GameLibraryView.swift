@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 struct LocalGame: Identifiable, Codable, Hashable {
@@ -11,18 +12,23 @@ struct LocalGame: Identifiable, Codable, Hashable {
 @MainActor
 final class GameLibrary: ObservableObject {
     @Published private(set) var games: [LocalGame] = []
-    private let folderName = "Games"
 
     init() { loadIndex() }
 
+    // ROM 文件放 Documents，开启文件共享后可在「文件 App → 我的 iPhone」中访问。
     private var gamesURL: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let folder = base.appendingPathComponent(folderName, isDirectory: true)
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let folder = documents.appendingPathComponent("NESGames", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder
     }
 
-    private var indexURL: URL { gamesURL.appendingPathComponent("library.json") }
+    // 索引单独放 Application Support，避免把管理用 JSON 暴露在文件列表里。
+    private var indexURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        return base.appendingPathComponent("nes-library.json")
+    }
 
     func importROM(from source: URL) throws {
         let accessed = source.startAccessingSecurityScopedResource()
@@ -38,9 +44,11 @@ final class GameLibrary: ObservableObject {
 
         let safeName = UUID().uuidString + ".nes"
         try data.write(to: gamesURL.appendingPathComponent(safeName), options: .atomic)
-        let game = LocalGame(title: source.deletingPathExtension().lastPathComponent,
-                             fileName: source.lastPathComponent,
-                             storedName: safeName)
+        let game = LocalGame(
+            title: source.deletingPathExtension().lastPathComponent,
+            fileName: source.lastPathComponent,
+            storedName: safeName
+        )
         games.insert(game, at: 0)
         saveIndex()
     }
@@ -159,12 +167,20 @@ struct GameLibraryView: View {
                 .padding(24)
             }
             .toolbar(.hidden, for: .navigationBar)
-            .fileImporter(isPresented: $showingImporter,
-                          allowedContentTypes: [UTType(filenameExtension: "nes") ?? .data],
-                          allowsMultipleSelection: true) { result in
-                do {
-                    for url in try result.get() { try library.importROM(from: url) }
-                } catch { errorMessage = error.localizedDescription }
+            .sheet(isPresented: $showingImporter) {
+                NESDocumentPicker { urls in
+                    var failures: [String] = []
+                    for url in urls {
+                        do {
+                            try library.importROM(from: url)
+                        } catch {
+                            failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
+                        }
+                    }
+                    if !failures.isEmpty {
+                        errorMessage = failures.joined(separator: "\n")
+                    }
+                }
             }
             .alert("导入失败", isPresented: Binding(get: { errorMessage != nil },
                                                        set: { if !$0 { errorMessage = nil } })) {
@@ -174,5 +190,34 @@ struct GameLibraryView: View {
                 GameScreenView(game: game, romURL: library.romURL(for: game))
             }
         }
+    }
+}
+
+// 与音乐播放器一致：系统 UIDocumentPicker + asCopy，选择后把文件副本交给 App。
+struct NESDocumentPicker: UIViewControllerRepresentable {
+    let onPick: ([URL]) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        // 用 .item 放宽文件提供商的类型识别，最终由导入逻辑校验 .nes 扩展名和 ROM 文件头。
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
+        picker.delegate = context.coordinator
+        picker.allowsMultipleSelection = true
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let parent: NESDocumentPicker
+        init(_ parent: NESDocumentPicker) { self.parent = parent }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            guard !urls.isEmpty else { return }
+            parent.onPick(urls)
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {}
     }
 }
