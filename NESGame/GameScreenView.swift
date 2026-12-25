@@ -599,7 +599,6 @@ final class GameRuntime: ObservableObject {
                 self.isLoading = false
                 if !Task.isCancelled {
                     self.errorMessage = error.localizedDescription
-                    NESDiagnosticLog.append("读档后恢复运行失败", game: self.game.title, fileName: self.game.fileName, bytes: self.romBytes, error: error.localizedDescription)
                     NESDiagnosticLog.append("启动或运行失败", game: self.game.title, fileName: self.game.fileName, bytes: self.romBytes, error: error.localizedDescription)
                 }
             }
@@ -650,6 +649,7 @@ final class GameRuntime: ObservableObject {
             } catch {
                 if !Task.isCancelled {
                     self.errorMessage = error.localizedDescription
+                    NESDiagnosticLog.append("读档后恢复运行失败", game: self.game.title, fileName: self.game.fileName, bytes: self.romBytes, error: error.localizedDescription)
                 }
             }
         }
