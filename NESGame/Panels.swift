@@ -205,9 +205,17 @@ struct CheatPanelView: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.green)
                     } else {
-                        Text("当前 ROM 未匹配到预设版本，不会猜测或显示其他版本的码。")
-                            .font(.caption)
-                            .foregroundStyle(.white.opacity(0.55))
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("当前 ROM 未匹配到预设版本，不会猜测或显示其他版本的码。")
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.55))
+                            if let identity = runtime.romIdentitySummary {
+                                Text(identity)
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(.white.opacity(0.4))
+                                    .textSelection(.enabled)
+                            }
+                        }
                     }
 
                     if entries.isEmpty {
