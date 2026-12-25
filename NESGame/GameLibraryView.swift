@@ -169,7 +169,7 @@ final class GameLibrary: ObservableObject {
         let cleaned = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty, let index = games.firstIndex(where: { $0.id == game.id }) else { return }
         // 名称只保存为不带扩展名的显示标题，ROM 文件及其 .nes 后缀完全不动。
-        let suffix = ".\\(URL(fileURLWithPath: game.fileName).pathExtension)"
+        let suffix = ".\(URL(fileURLWithPath: game.fileName).pathExtension)"
         let title = cleaned.lowercased().hasSuffix(suffix.lowercased())
             ? String(cleaned.dropLast(suffix.count))
             : cleaned
@@ -434,7 +434,7 @@ struct GameLibraryView: View {
 private struct RenameGameSheet: View {
     let game: LocalGame
     let onSave: (String) -> Void
-    @Environment(\\.dismiss) private var dismiss
+    @Environment(\.dismiss) private var dismiss
     @State private var title: String
 
     init(game: LocalGame, onSave: @escaping (String) -> Void) {
@@ -450,7 +450,7 @@ private struct RenameGameSheet: View {
                     HStack(spacing: 6) {
                         TextField("输入名称", text: $title)
                             .textInputAutocapitalization(.never)
-                        Text(".\\(URL(fileURLWithPath: game.fileName).pathExtension)")
+                        Text(".\(URL(fileURLWithPath: game.fileName).pathExtension)")
                             .foregroundStyle(.secondary)
                             .fixedSize()
                     }
