@@ -359,6 +359,7 @@ enum NESGameError: LocalizedError {
  // MARK: - 诊断日志
 
 /// 只保存诊断文字和 ROM 元数据，不复制或上传 ROM 内容。
+@MainActor
 enum NESDiagnosticLog {
     private static var logURL: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
