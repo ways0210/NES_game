@@ -200,6 +200,16 @@ struct CheatPanelView: View {
                         .font(.system(size: 12))
                         .foregroundStyle(.white.opacity(0.5))
 
+                    if let version = runtime.recognizedGameGenieVersion {
+                        Label("已精确识别：\(version)", systemImage: "checkmark.seal.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.green)
+                    } else {
+                        Text("当前 ROM 未匹配到预设版本，不会猜测或显示其他版本的码。")
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.55))
+                    }
+
                     if entries.isEmpty {
                         Text("还没有金手指。点「内存搜索」自己在游戏里找（像八门神器那样），也能手动加现成的码。")
                             .font(.footnote)
