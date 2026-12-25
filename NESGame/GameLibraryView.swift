@@ -26,6 +26,7 @@ enum GameSortOrder: String, CaseIterable, Identifiable {
 
 @MainActor
 final class GameLibrary: ObservableObject {
+    static let shared = GameLibrary()
     @Published private(set) var games: [LocalGame] = []
 
     init() {
@@ -454,7 +455,7 @@ enum GameGroupStore {
 }
 
 struct GameLibraryView: View {
-    @StateObject private var library = GameLibrary()
+    @StateObject private var library = GameLibrary.shared
     @State private var showingImporter = false
     @State private var showingSettings = false
     @State private var selectedGame: LocalGame?
