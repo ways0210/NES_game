@@ -154,6 +154,8 @@ actor NESGameRunner {
     private var isPaused = false
     private var isFastForward = false
     private var fastRate: Double = 2
+    /// 内存金手指：每帧往 CPU 内存里写一遍。
+    private var ramWrites: [RAMCheat.Write] = []
 
     init(audio: AudioOutput) {
         self.audio = audio
@@ -184,6 +186,22 @@ actor NESGameRunner {
         fastRate = max(1.0, rate)
     }
 
+    func setRAMWrites(_ writes: [RAMCheat.Write]) {
+        ramWrites = writes
+    }
+
+    /// 每帧把内存码写回去：只写内部 RAM(0x0000-0x1FFF) 和卡带 WRAM(0x6000-0x7FFF)，
+    /// 免得误改 PPU/APU 寄存器把画面声音搞坏。
+    private func applyRAMCheats() {
+        guard !ramWrites.isEmpty else { return }
+        let memory = emulator.cpu.memoryManager
+        for write in ramWrites {
+            let address = write.address
+            guard address <= 0x1FFF || (address >= 0x6000 && address <= 0x7FFF) else { continue }
+            memory.write(write.value, to: address)
+        }
+    }
+
     /// 当前累计的按键日志（每帧 1 字节）。
     func snapshotLog() -> [UInt8] {
         inputLog
@@ -202,6 +220,7 @@ actor NESGameRunner {
         for raw in log {
             try Task.checkCancellation()
             pendingButtons = raw
+            applyRAMCheats()
             emulator.setInputs(playerOne: NES.Controller.Button(rawValue: raw))
             _ = try emulator.stepFrame()
             _ = emulator.apu.takeAudioSamples()
@@ -255,6 +274,7 @@ actor NESGameRunner {
                     continue
                 }
 
+                applyRAMCheats()
                 emulator.setInputs(playerOne: NES.Controller.Button(rawValue: pendingButtons))
                 let frame = try emulator.stepFrame()
 
@@ -393,6 +413,7 @@ final class GameRuntime: ObservableObject {
 
         rebuildPatchedROM()
         cheats = CheatStore.shared.cheats(for: game.storedName)
+        pushRAMCheats()
         autoSaveAvailable = SaveStateStore.shared.info(key: game.storedName, slot: SaveStateStore.autoSlot).occupied
 
         startTicker()
@@ -707,16 +728,42 @@ final class GameRuntime: ObservableObject {
     func reloadCheats() {
         cheats = CheatStore.shared.cheats(for: game.storedName)
         rebuildPatchedROM()
+        pushRAMCheats()
         restart()
     }
 
-    func updateCheats(_ newValue: [CheatEntry], restart: Bool) {
+    /// 改了金手指：内存码当场生效；只有改 ROM 类的码才需要重载游戏。
+    func applyCheats(_ newValue: [CheatEntry]) {
+        let before = romSignature(cheats)
         cheats = newValue
         CheatStore.shared.setCheats(newValue, for: game.storedName)
-        if restart {
+        pushRAMCheats()
+        if romSignature(newValue) != before {
             rebuildPatchedROM()
-            self.restart()
+            restart()
         }
+    }
+
+    func updateCheats(_ newValue: [CheatEntry], restart: Bool) {
+        if restart {
+            applyCheats(newValue)
+        } else {
+            cheats = newValue
+            CheatStore.shared.setCheats(newValue, for: game.storedName)
+            pushRAMCheats()
+        }
+    }
+
+    private func romSignature(_ entries: [CheatEntry]) -> [String] {
+        entries
+            .filter { $0.enabled && $0.kind != .ram }
+            .map { "\($0.kind.rawValue)|\($0.code)|\($0.address)|\($0.value)|\($0.hasCompare)|\($0.compare)" }
+            .sorted()
+    }
+
+    private func pushRAMCheats() {
+        let writes = CheatStore.shared.ramWrites(for: game.storedName)
+        Task { await runner.setRAMWrites(writes) }
     }
 
     // MARK: 截图

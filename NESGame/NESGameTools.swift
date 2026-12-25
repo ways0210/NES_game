@@ -515,13 +515,18 @@ final class SettingsStore {
 
 /// 一条金手指的类型。
 enum CheatKind: String, Codable {
+    /// 老式 Game Genie 码，改的是 ROM。
     case gameGenie
+    /// 手动填的 ROM 地址。
     case manual
+    /// 内存金手指（04C2-02-FFFF 这种），每帧往内存里写值。
+    case ram
 
     var title: String {
         switch self {
         case .gameGenie: return "Game Genie 码"
         case .manual: return "手动地址"
+        case .ram: return "内存码"
         }
     }
 }
@@ -587,6 +592,8 @@ enum CheatError: LocalizedError, Equatable {
     case badCharacter(String)
     case addressOutOfRange
     case valueOutOfRange
+    case badRAMFormat
+    case notROMPatch
 
     var errorDescription: String? {
         switch self {
@@ -600,7 +607,81 @@ enum CheatError: LocalizedError, Equatable {
             return "地址要在 0x8000 到 0xFFFF 之间"
         case .valueOutOfRange:
             return "数值要在 0x00 到 0xFF 之间"
+        case .badRAMFormat:
+            return "内存码格式不对，应该像 04C2-02-FFFF 或 0076-01-0A"
+        case .notROMPatch:
+            return "内存码不是 ROM 补丁"
         }
+    }
+}
+
+/// 老式“改内存”金手指：04C2-02-FFFF / 0076-01-0A / 07D0-07D7:0E / 0600:04 这几种写法。
+enum RAMCheat {
+    struct Write: Equatable {
+        var address: UInt16
+        var value: UInt8
+    }
+
+    static func writes(from code: String) throws -> [Write] {
+        let raw = code.uppercased().filter { !$0.isWhitespace }
+        guard !raw.isEmpty else { throw CheatError.emptyCode }
+
+        func hex(_ text: String) -> Int? {
+            Int(text, radix: 16)
+        }
+
+        var result: [Write] = []
+
+        // 带冒号：地址:值，或者 起-止:值
+        if let colon = raw.firstIndex(of: ":") {
+            let left = String(raw[raw.startIndex..<colon])
+            let right = String(raw[raw.index(after: colon)...])
+            guard let value = hex(right), value >= 0, value <= 0xFF else { throw CheatError.badRAMFormat }
+
+            if let dash = left.firstIndex(of: "-") {
+                let startText = String(left[left.startIndex..<dash])
+                let endText = String(left[left.index(after: dash)...])
+                guard let start = hex(startText), let end = hex(endText),
+                      start <= end, start <= 0xFFFF, end <= 0xFFFF else { throw CheatError.badRAMFormat }
+                for address in start...end {
+                    result.append(Write(address: UInt16(address), value: UInt8(value)))
+                }
+            } else {
+                guard let address = hex(left), address <= 0xFFFF else { throw CheatError.badRAMFormat }
+                result.append(Write(address: UInt16(address), value: UInt8(value)))
+            }
+            return result
+        }
+
+        // 地址-字节数-数值
+        let parts = raw.split(separator: "-").map(String.init)
+        guard parts.count == 3,
+              let address = hex(parts[0]), address <= 0xFFFF,
+              let count = hex(parts[1]), count > 0, count <= 64 else {
+            throw CheatError.badRAMFormat
+        }
+
+        var valueText = parts[2]
+        guard valueText.count >= 2, valueText.allSatisfy({ $0.isHexDigit }) else { throw CheatError.badRAMFormat }
+        if valueText.count % 2 == 1 { valueText = "0" + valueText }
+
+        var bytes: [UInt8] = []
+        var index = valueText.startIndex
+        while index < valueText.endIndex {
+            let next = valueText.index(index, offsetBy: 2)
+            guard let byte = hex(String(valueText[index..<next])), byte <= 0xFF else { throw CheatError.badRAMFormat }
+            bytes.append(UInt8(byte))
+            index = next
+        }
+
+        // 多字节按大端顺序往后写
+        for (offset, byte) in bytes.prefix(count).enumerated() {
+            let target = address + offset
+            guard target <= 0xFFFF else { break }
+            result.append(Write(address: UInt16(target), value: byte))
+        }
+        guard !result.isEmpty else { throw CheatError.badRAMFormat }
+        return result
     }
 }
 
@@ -660,6 +741,8 @@ enum GameGenie {
         switch entry.kind {
         case .gameGenie:
             return try decode(entry.code)
+        case .ram:
+            throw CheatError.notROMPatch
         case .manual:
             guard entry.address >= 0x8000, entry.address <= 0xFFFF else {
                 throw CheatError.addressOutOfRange
@@ -769,11 +852,18 @@ final class CheatStore {
         persist()
     }
 
-    /// 已启用的补丁。
+    /// 已启用的 ROM 补丁。
     func patches(for key: String) -> [CheatPatch] {
         cheats(for: key)
-            .filter { $0.enabled }
+            .filter { $0.enabled && $0.kind != .ram }
             .compactMap { try? GameGenie.patch(for: $0) }
+    }
+
+    /// 已启用的内存码写入。
+    func ramWrites(for key: String) -> [RAMCheat.Write] {
+        cheats(for: key)
+            .filter { $0.enabled && $0.kind == .ram }
+            .flatMap { (try? RAMCheat.writes(from: $0.code)) ?? [] }
     }
 
     private func persist() {
@@ -789,48 +879,653 @@ final class CheatStore {
 struct CheatPreset: Identifiable {
     let id: String
     let game: String
+    /// 文件名里出现这些字样就认为对上了。
+    let aliases: [String]
     let name: String
     let code: String
     let note: String
+
+    /// 只有字母的 6/8 位是 Game Genie（改 ROM），带数字和横杠的是内存码。
+    var kind: CheatKind {
+        let letters = "APZLGITYEOXUKSVN"
+        let trimmed = code.uppercased().trimmingCharacters(in: .whitespaces)
+        if trimmed.count >= 6, trimmed.allSatisfy({ letters.contains($0) }) {
+            return .gameGenie
+        }
+        return .ram
+    }
+
+    var kindText: String {
+        kind == .gameGenie ? "改 ROM" : "改内存"
+    }
 }
 
 enum CheatPresetLibrary {
     static let all: [CheatPreset] = [
         CheatPreset(
-            id: "smb-lives",
+            id: "smb-0",
             game: "超级马里奥兄弟",
+            aliases: ["超级马里奥兄弟", "马里奥兄弟", "马里奥", "超级玛丽", "mario bros", "mario"],
             name: "无限生命",
             code: "SXIOPO",
             note: "马里奥和路易都是无限条命"
         ),
         CheatPreset(
-            id: "drmario-row",
-            game: "俄罗斯方块医生 Dr. Mario",
-            name: "三色即可消行",
-            code: "ZEXPYGLA",
-            note: "一行只要三个同色就能消"
+            id: "smb-1",
+            game: "超级马里奥兄弟",
+            aliases: ["超级马里奥兄弟", "马里奥兄弟", "mario bros", "mario"],
+            name: "保持变大形态",
+            code: "AATLGZ",
+            note: "被打到也不会变小"
         ),
         CheatPreset(
-            id: "gnc-weapon",
-            game: "魔界村 Ghosts 'n Goblins",
-            name: "开局特殊武器",
-            code: "GOSSIP",
-            note: "出生自带一种奇特武器"
-        ),
-        CheatPreset(
-            id: "smb2-lives",
+            id: "smb2-0",
             game: "超级马里奥 USA",
+            aliases: ["超级马里奥usa", "马里奥usa", "smb2"],
             name: "无限生命",
             code: "SZNESXVK",
             note: "美版超级马里奥 2"
         ),
         CheatPreset(
-            id: "smb-big",
-            game: "超级马里奥兄弟",
-            name: "保持变大形态",
-            code: "AATLGZ",
-            note: "配合 SZLIVO 一起用更稳"
-        )
+            id: "drmario-0",
+            game: "Dr. Mario 俄罗斯方块医生",
+            aliases: ["drmario", "玛丽医生", "俄罗斯方块医生"],
+            name: "三色即可消行",
+            code: "ZEXPYGLA",
+            note: "一行只要三个同色就能消"
+        ),
+        CheatPreset(
+            id: "gnc-0",
+            game: "魔界村",
+            aliases: ["魔界村", "ghosts", "goblins"],
+            name: "开局特殊武器",
+            code: "GOSSIP",
+            note: "出生自带一种奇特武器"
+        ),
+        CheatPreset(
+            id: "jackal-0",
+            game: "赤色要塞",
+            aliases: ["赤色要塞"],
+            name: "无敌",
+            code: "0052-02-FF",
+            note: "关掉后恢复正常"
+        ),
+        CheatPreset(
+            id: "contra3-0",
+            game: "魂斗罗3",
+            aliases: ["魂斗罗3", "魂斗罗4", "魂斗罗三代"],
+            name: "1P 人数 9",
+            code: "0091-01-09",
+            note: ""
+        ),
+        CheatPreset(
+            id: "contra3-1",
+            game: "魂斗罗3",
+            aliases: ["魂斗罗3", "魂斗罗4", "魂斗罗三代"],
+            name: "1P 炸弹数 9",
+            code: "0093-01-09",
+            note: ""
+        ),
+        CheatPreset(
+            id: "contra3-2",
+            game: "魂斗罗3",
+            aliases: ["魂斗罗3", "魂斗罗4", "魂斗罗三代"],
+            name: "1P 隐身无敌",
+            code: "0315-01-0C",
+            note: "画面里看不见但不会死"
+        ),
+        CheatPreset(
+            id: "contra3-3",
+            game: "魂斗罗3",
+            aliases: ["魂斗罗3", "魂斗罗4", "魂斗罗三代"],
+            name: "1P 固定枪型",
+            code: "0312-01-01",
+            note: ""
+        ),
+        CheatPreset(
+            id: "kage-0",
+            game: "赤影战士",
+            aliases: ["赤影战士", "水上魂斗罗"],
+            name: "HP 满",
+            code: "06F0-01-10",
+            note: ""
+        ),
+        CheatPreset(
+            id: "kage-1",
+            game: "赤影战士",
+            aliases: ["赤影战士", "水上魂斗罗"],
+            name: "武器 长矛",
+            code: "06B2-01-03",
+            note: ""
+        ),
+        CheatPreset(
+            id: "kage-2",
+            game: "赤影战士",
+            aliases: ["赤影战士", "水上魂斗罗"],
+            name: "武器 最强",
+            code: "0680-01-0C",
+            note: ""
+        ),
+        CheatPreset(
+            id: "kage-3",
+            game: "赤影战士",
+            aliases: ["赤影战士", "水上魂斗罗"],
+            name: "手里剑",
+            code: "0662-01-14",
+            note: ""
+        ),
+        CheatPreset(
+            id: "snowbros-0",
+            game: "雪人兄弟",
+            aliases: ["雪人兄弟", "雪山兄弟"],
+            name: "1P 人数 10",
+            code: "0076-01-0A",
+            note: ""
+        ),
+        CheatPreset(
+            id: "snowbros-1",
+            game: "雪人兄弟",
+            aliases: ["雪人兄弟", "雪山兄弟"],
+            name: "2P 人数 10",
+            code: "0077-01-0A",
+            note: ""
+        ),
+        CheatPreset(
+            id: "snowbros-2",
+            game: "雪人兄弟",
+            aliases: ["雪人兄弟", "雪山兄弟"],
+            name: "1P 攻击力上升",
+            code: "0369-01-07",
+            note: ""
+        ),
+        CheatPreset(
+            id: "snowbros-3",
+            game: "雪人兄弟",
+            aliases: ["雪人兄弟", "雪山兄弟"],
+            name: "1P 无敌",
+            code: "03D2-01-01",
+            note: ""
+        ),
+        CheatPreset(
+            id: "dd2-0",
+            game: "双截龙2",
+            aliases: ["双截龙2", "双截龙ii"],
+            name: "人数 10",
+            code: "0432:0A",
+            note: ""
+        ),
+        CheatPreset(
+            id: "dd3-0",
+            game: "双截龙3",
+            aliases: ["双截龙3", "双截龙iii"],
+            name: "HP 满",
+            code: "045D:64",
+            note: ""
+        ),
+        CheatPreset(
+            id: "dd3-1",
+            game: "双截龙3",
+            aliases: ["双截龙3", "双截龙iii"],
+            name: "双截棍数量",
+            code: "06DF:63",
+            note: ""
+        ),
+        CheatPreset(
+            id: "dd3-2",
+            game: "双截龙3",
+            aliases: ["双截龙3", "双截龙iii"],
+            name: "飞镖数量",
+            code: "06E1:63",
+            note: ""
+        ),
+        CheatPreset(
+            id: "ng1-0",
+            game: "忍者龙剑传",
+            aliases: ["忍者龙剑传1", "忍者龙剑传一代", "ninja gaiden 1"],
+            name: "无敌",
+            code: "0095-01-09",
+            note: ""
+        ),
+        CheatPreset(
+            id: "ng2-0",
+            game: "忍者龙剑传2",
+            aliases: ["忍者龙剑传2", "忍者龙剑传ii", "ninja gaiden 2"],
+            name: "无敌",
+            code: "0068-01-2F",
+            note: ""
+        ),
+        CheatPreset(
+            id: "ng3-0",
+            game: "忍者龙剑传3",
+            aliases: ["忍者龙剑传3", "忍者龙剑传iii", "ninja gaiden 3"],
+            name: "无敌",
+            code: "00AD-01-0A",
+            note: ""
+        ),
+        CheatPreset(
+            id: "ng3-1",
+            game: "忍者龙剑传3",
+            aliases: ["忍者龙剑传3", "忍者龙剑传iii", "ninja gaiden 3"],
+            name: "时间不减",
+            code: "00C7-01-09",
+            note: ""
+        ),
+        CheatPreset(
+            id: "chipdale-0",
+            game: "松鼠大战",
+            aliases: ["松鼠大战", "松鼠大作战"],
+            name: "1P 人数不减",
+            code: "05B6-01-82",
+            note: ""
+        ),
+        CheatPreset(
+            id: "chipdale-1",
+            game: "松鼠大战",
+            aliases: ["松鼠大战", "松鼠大作战"],
+            name: "1P 闪烁无敌",
+            code: "005E-01-11",
+            note: ""
+        ),
+        CheatPreset(
+            id: "chipdale2-0",
+            game: "松鼠大战II",
+            aliases: ["松鼠大战2", "松鼠大战ii", "松鼠大作战2"],
+            name: "1P 无敌",
+            code: "00D8-01-0A",
+            note: ""
+        ),
+        CheatPreset(
+            id: "chipdale2-1",
+            game: "松鼠大战II",
+            aliases: ["松鼠大战2", "松鼠大战ii", "松鼠大作战2"],
+            name: "直接选关",
+            code: "0072-01-02",
+            note: ""
+        ),
+        CheatPreset(
+            id: "tank90-0",
+            game: "烟山90坦克",
+            aliases: ["烟山90坦克", "90坦克", "坦克大战"],
+            name: "P1 生命 100",
+            code: "0051-01-64",
+            note: ""
+        ),
+        CheatPreset(
+            id: "tank90-1",
+            game: "烟山90坦克",
+            aliases: ["烟山90坦克", "90坦克", "坦克大战"],
+            name: "P2 生命 100",
+            code: "0052-01-64",
+            note: ""
+        ),
+        CheatPreset(
+            id: "tank90-2",
+            game: "烟山90坦克",
+            aliases: ["烟山90坦克", "90坦克", "坦克大战"],
+            name: "P1 防弹罩",
+            code: "0089-01-10",
+            note: ""
+        ),
+        CheatPreset(
+            id: "tank90-3",
+            game: "烟山90坦克",
+            aliases: ["烟山90坦克", "90坦克", "坦克大战"],
+            name: "基地变钢墙",
+            code: "0045-01-02",
+            note: "老家打不坏"
+        ),
+        CheatPreset(
+            id: "guerrilla-0",
+            game: "古巴战士",
+            aliases: ["古巴战士", "革命英雄"],
+            name: "生命 99",
+            code: "0028-01-63",
+            note: ""
+        ),
+        CheatPreset(
+            id: "guerrilla-1",
+            game: "古巴战士",
+            aliases: ["古巴战士", "革命英雄"],
+            name: "坦克无限",
+            code: "04C2-01-FF",
+            note: ""
+        ),
+        CheatPreset(
+            id: "guerrilla-2",
+            game: "古巴战士",
+            aliases: ["古巴战士", "革命英雄"],
+            name: "武器强化",
+            code: "0600-01-81",
+            note: ""
+        ),
+        CheatPreset(
+            id: "batman1-0",
+            game: "蝙蝠侠",
+            aliases: ["蝙蝠侠1", "batman"],
+            name: "无限血",
+            code: "00B7-04-0008",
+            note: ""
+        ),
+        CheatPreset(
+            id: "batman1-1",
+            game: "蝙蝠侠",
+            aliases: ["蝙蝠侠1", "batman"],
+            name: "无敌",
+            code: "00CC-01-B0",
+            note: ""
+        ),
+        CheatPreset(
+            id: "batman1-2",
+            game: "蝙蝠侠",
+            aliases: ["蝙蝠侠1", "batman"],
+            name: "生命",
+            code: "00BE-02-0009",
+            note: ""
+        ),
+        CheatPreset(
+            id: "batman2-0",
+            game: "蝙蝠侠2",
+            aliases: ["蝙蝠侠2"],
+            name: "无敌",
+            code: "0479-01-11",
+            note: ""
+        ),
+        CheatPreset(
+            id: "batman3-0",
+            game: "蝙蝠侠3",
+            aliases: ["蝙蝠侠3"],
+            name: "闪烁无敌",
+            code: "04C8-01-15",
+            note: ""
+        ),
+        CheatPreset(
+            id: "mito-0",
+            game: "三目童子",
+            aliases: ["三目童子"],
+            name: "无敌",
+            code: "0074-01-1B",
+            note: ""
+        ),
+        CheatPreset(
+            id: "goldaxe-0",
+            game: "斧王（战斧）",
+            aliases: ["斧王", "战斧", "golden axe"],
+            name: "血满",
+            code: "0091-01-14",
+            note: ""
+        ),
+        CheatPreset(
+            id: "goldaxe-1",
+            game: "斧王（战斧）",
+            aliases: ["斧王", "战斧", "golden axe"],
+            name: "能量满",
+            code: "0093-01-14",
+            note: ""
+        ),
+        CheatPreset(
+            id: "goldaxe-2",
+            game: "斧王（战斧）",
+            aliases: ["斧王", "战斧", "golden axe"],
+            name: "无敌",
+            code: "007D-01-11",
+            note: ""
+        ),
+        CheatPreset(
+            id: "gun smoke-0",
+            game: "荒野大镖客",
+            aliases: ["荒野大镖客"],
+            name: "速度升级",
+            code: "0078-01-04",
+            note: ""
+        ),
+        CheatPreset(
+            id: "gun smoke-1",
+            game: "荒野大镖客",
+            aliases: ["荒野大镖客"],
+            name: "射程升级",
+            code: "0079-01-04",
+            note: ""
+        ),
+        CheatPreset(
+            id: "gun smoke-2",
+            game: "荒野大镖客",
+            aliases: ["荒野大镖客"],
+            name: "通缉令",
+            code: "0049-01-01",
+            note: ""
+        ),
+        CheatPreset(
+            id: "hino-0",
+            game: "火之鸟",
+            aliases: ["火之鸟"],
+            name: "无限血",
+            code: "0412-03-9900",
+            note: ""
+        ),
+        CheatPreset(
+            id: "hino-1",
+            game: "火之鸟",
+            aliases: ["火之鸟"],
+            name: "生命 99",
+            code: "0030-02-99",
+            note: ""
+        ),
+        CheatPreset(
+            id: "wai wai world-0",
+            game: "柯纳米世界",
+            aliases: ["柯纳米世界", "科纳米世界", "konami world"],
+            name: "弹药 3",
+            code: "07DE:03",
+            note: ""
+        ),
+        CheatPreset(
+            id: "wai wai world-1",
+            game: "柯纳米世界",
+            aliases: ["柯纳米世界", "科纳米世界", "konami world"],
+            name: "钥匙 1",
+            code: "07DF:01",
+            note: ""
+        ),
+        CheatPreset(
+            id: "wai wai world-2",
+            game: "柯纳米世界",
+            aliases: ["柯纳米世界", "科纳米世界", "konami world"],
+            name: "全道具",
+            code: "07B1:0F",
+            note: ""
+        ),
+        CheatPreset(
+            id: "wai wai world-3",
+            game: "柯纳米世界",
+            aliases: ["柯纳米世界", "科纳米世界", "konami world"],
+            name: "全副武器",
+            code: "07B2:FF",
+            note: ""
+        ),
+        CheatPreset(
+            id: "ninja kid-0",
+            game: "龙之忍者",
+            aliases: ["龙之忍者"],
+            name: "血 10",
+            code: "029B-01-0A",
+            note: ""
+        ),
+        CheatPreset(
+            id: "ninja kid-1",
+            game: "龙之忍者",
+            aliases: ["龙之忍者"],
+            name: "时间 99",
+            code: "0204-01-63",
+            note: ""
+        ),
+        CheatPreset(
+            id: "powerblade2-0",
+            game: "力量刀锋2（能源战士2）",
+            aliases: ["力量刀锋2", "能源战士2", "power blade 2"],
+            name: "血 12",
+            code: "049A-01-12",
+            note: ""
+        ),
+        CheatPreset(
+            id: "powerblade2-1",
+            game: "力量刀锋2（能源战士2）",
+            aliases: ["力量刀锋2", "能源战士2", "power blade 2"],
+            name: "能量 12",
+            code: "00A0-01-12",
+            note: ""
+        ),
+        CheatPreset(
+            id: "powerblade2-2",
+            game: "力量刀锋2（能源战士2）",
+            aliases: ["力量刀锋2", "能源战士2", "power blade 2"],
+            name: "人数 99",
+            code: "009F-01-99",
+            note: ""
+        ),
+        CheatPreset(
+            id: "tmnt2-0",
+            game: "忍者神龟2",
+            aliases: ["忍者神龟2", "忍者龟2", "tmnt2"],
+            name: "人数无限",
+            code: "006A-02-99",
+            note: ""
+        ),
+        CheatPreset(
+            id: "tmnt3-0",
+            game: "忍者神龟3",
+            aliases: ["忍者神龟3", "忍者龟3", "tmnt3"],
+            name: "人数无限",
+            code: "006A-01-09",
+            note: ""
+        ),
+        CheatPreset(
+            id: "human weapon-0",
+            game: "人间兵器",
+            aliases: ["人间兵器"],
+            name: "无敌",
+            code: "06F8-01-02",
+            note: ""
+        ),
+        CheatPreset(
+            id: "salamander2-0",
+            game: "沙罗曼蛇2",
+            aliases: ["沙罗曼蛇2", "沙罗曼蛇ii"],
+            name: "无敌",
+            code: "0074-01-05",
+            note: ""
+        ),
+        CheatPreset(
+            id: "salamander2-1",
+            game: "沙罗曼蛇2",
+            aliases: ["沙罗曼蛇2", "沙罗曼蛇ii"],
+            name: "生命数 99",
+            code: "0056-01-63",
+            note: ""
+        ),
+        CheatPreset(
+            id: "salamander2-2",
+            game: "沙罗曼蛇2",
+            aliases: ["沙罗曼蛇2", "沙罗曼蛇ii"],
+            name: "透明无敌",
+            code: "0506-01-FF",
+            note: ""
+        ),
+        CheatPreset(
+            id: "kickmaster-0",
+            game: "踢王",
+            aliases: ["踢王", "kick master"],
+            name: "无敌",
+            code: "00D2-01-28",
+            note: ""
+        ),
+        CheatPreset(
+            id: "kickmaster-1",
+            game: "踢王",
+            aliases: ["踢王", "kick master"],
+            name: "MP 满",
+            code: "00EC-01-69",
+            note: ""
+        ),
+        CheatPreset(
+            id: "kickmaster-2",
+            game: "踢王",
+            aliases: ["踢王", "kick master"],
+            name: "人数 10",
+            code: "030E-01-0A",
+            note: ""
+        ),
+        CheatPreset(
+            id: "kickmaster-3",
+            game: "踢王",
+            aliases: ["踢王", "kick master"],
+            name: "HP 满",
+            code: "06B9-01-B0",
+            note: ""
+        ),
+        CheatPreset(
+            id: "p.o.w.-0",
+            game: "脱狱",
+            aliases: ["脱狱", "pow"],
+            name: "人数 100",
+            code: "043A:64",
+            note: ""
+        ),
+        CheatPreset(
+            id: "p.o.w.-1",
+            game: "脱狱",
+            aliases: ["脱狱", "pow"],
+            name: "全能力",
+            code: "0438:CA",
+            note: ""
+        ),
+        CheatPreset(
+            id: "nekketsu-0",
+            game: "热血格斗",
+            aliases: ["热血格斗"],
+            name: "血不减",
+            code: "04C2-02-FFFF",
+            note: ""
+        ),
+        CheatPreset(
+            id: "nekketsu-1",
+            game: "热血格斗",
+            aliases: ["热血格斗"],
+            name: "最高等级",
+            code: "05B2-01-1D",
+            note: ""
+        ),
+        CheatPreset(
+            id: "caveman-0",
+            game: "原人",
+            aliases: ["原人"],
+            name: "闪烁无敌",
+            code: "0482-01-05",
+            note: ""
+        ),
+        CheatPreset(
+            id: "tomjerry-0",
+            game: "猫和老鼠",
+            aliases: ["猫和老鼠"],
+            name: "命数 9",
+            code: "04A2-01-09",
+            note: ""
+        ),
+        CheatPreset(
+            id: "tomjerry-1",
+            game: "猫和老鼠",
+            aliases: ["猫和老鼠"],
+            name: "红心 9",
+            code: "04A3-01-09",
+            note: ""
+        ),
+        CheatPreset(
+            id: "sdfighter-0",
+            game: "SD 快打",
+            aliases: ["sd快打", "快打旋风", "final fight"],
+            name: "人数 9",
+            code: "003E:09",
+            note: ""
+        ),
     ]
 
     static var games: [String] {
@@ -845,24 +1540,34 @@ enum CheatPresetLibrary {
         all.filter { $0.game == game }
     }
 
+    /// 去掉点、空格、括号，避免 "Dr. Mario (U).nes" 这种拼不上。
+    static func normalized(_ text: String) -> String {
+        text.lowercased().filter { $0.isLetter || $0.isNumber }
+    }
+
     /// 按 ROM 文件名猜这个游戏属于码库里的哪一项（猜不准就让用户自己选）。
     static func guessGame(fileName: String) -> String? {
-        let raw = fileName.lowercased()
-        // 去掉点、空格、括号，避免 "Dr. Mario (U).nes" 这种拼不上。
-        let flat = raw.filter { $0.isLetter || $0.isNumber }
-        if flat.contains("drmario") || raw.contains("玛丽医生") || raw.contains("医生") {
-            return "俄罗斯方块医生 Dr. Mario"
-        }
-        if flat.contains("ghosts") || flat.contains("goblins") || raw.contains("魔界村") {
-            return "魔界村 Ghosts 'n Goblins"
-        }
-        if flat.contains("mario") || raw.contains("马里奥") {
-            if flat.contains("usa") || flat.contains("mario2") || flat.contains("smb2") {
-                return "超级马里奥 USA"
+        let target = normalized(fileName)
+        var best: (game: String, length: Int)?
+        for game in games {
+            let presets = presets(for: game)
+            for preset in presets {
+                for alias in preset.aliases {
+                    let key = normalized(alias)
+                    guard !key.isEmpty, target.contains(key) else { continue }
+                    if best == nil || key.count > best!.length {
+                        best = (game, key.count)
+                    }
+                }
             }
-            return "超级马里奥兄弟"
         }
-        return nil
+        return best?.game
+    }
+
+    /// 这个 ROM 文件名能用到的全部内置码（按游戏名对应，不会把别的游戏码混进来）。
+    static func matchedPresets(fileName: String) -> [CheatPreset] {
+        guard let game = guessGame(fileName: fileName) else { return [] }
+        return presets(for: game)
     }
 }
 

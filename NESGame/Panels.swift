@@ -185,7 +185,7 @@ struct CheatPanelView: View {
     @State private var showLibrary = false
     @State private var draftCode = ""
     @State private var draftName = ""
-    @State private var useManual = false
+    @State private var entryKind: CheatKind = .gameGenie
     @State private var manualAddress = "8000"
     @State private var manualValue = "00"
     @State private var hasCompare = false
@@ -200,8 +200,17 @@ struct CheatPanelView: View {
                         .font(.system(size: 12))
                         .foregroundStyle(.white.opacity(0.5))
 
+                    if !availablePresets.isEmpty {
+                        Text("《\(matchedGameName)》可用的现成码")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.65))
+                        ForEach(availablePresets) { preset in
+                            presetRow(preset)
+                        }
+                    }
+
                     if entries.isEmpty {
-                        Text("还没有金手指。点下面的「内置码库」可以直接挑，或者自己加。")
+                        Text("还没有加进来的金手指。上面能用的码点「+」就行，也可以自己添加。")
                             .font(.footnote)
                             .foregroundStyle(.white.opacity(0.6))
                             .padding(.vertical, 6)
@@ -228,7 +237,7 @@ struct CheatPanelView: View {
                             .transition(.opacity.combined(with: .move(edge: .top)))
                     }
 
-                    Text("⚠️ 作弊可能导致游戏异常。开关一改会自动重新加载游戏。")
+                    Text("⚠️ 改内存的码开关立即生效；改 ROM 的码会重新加载游戏，进度会从头开始。")
                         .font(.caption)
                         .foregroundStyle(.orange.opacity(0.9))
                         .padding(.top, 4)
@@ -298,13 +307,14 @@ struct CheatPanelView: View {
 
     private var inputCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Picker("类型", selection: $useManual) {
-                Text("Game Genie 码").tag(false)
-                Text("手动地址").tag(true)
+            Picker("类型", selection: $entryKind) {
+                Text("Game Genie").tag(CheatKind.gameGenie)
+                Text("内存码").tag(CheatKind.ram)
+                Text("手动地址").tag(CheatKind.manual)
             }
             .pickerStyle(.segmented)
 
-            if useManual {
+            if entryKind == .manual {
                 HStack(spacing: 10) {
                     TextField("地址 8000", text: $manualAddress)
                         .keyboardType(.asciiCapable)
@@ -320,6 +330,11 @@ struct CheatPanelView: View {
                         .keyboardType(.asciiCapable)
                         .textFieldStyle(.roundedBorder)
                 }
+            } else if entryKind == .ram {
+                TextField("内存码，例如 0076-01-0A 或 07D0-07D7:0E", text: $draftCode)
+                    .textInputAutocapitalization(.characters)
+                    .autocorrectionDisabled()
+                    .textFieldStyle(.roundedBorder)
             } else {
                 TextField("输入 6 位或 8 位码，例如 GOSSIP", text: $draftCode)
                     .textInputAutocapitalization(.characters)
@@ -380,11 +395,52 @@ struct CheatPanelView: View {
             return entry.code
         case .manual:
             return String(format: "0x%04X = 0x%02X", entry.address, entry.value)
+        case .ram:
+            return entry.code.isEmpty ? String(format: "0x%04X = 0x%02X", entry.address, entry.value) : entry.code
         }
     }
 
+    /// 按游戏名匹配到的现成码（已经加进来的不重复列）。
+    private var matchedGameName: String {
+        CheatPresetLibrary.guessGame(fileName: runtime.game.storedName) ?? runtime.game.storedName
+    }
+
+    private var availablePresets: [CheatPreset] {
+        let added = Set(entries.map { $0.code })
+        return CheatPresetLibrary.matchedPresets(fileName: runtime.game.storedName)
+            .filter { !added.contains($0.code) }
+    }
+
+    private func presetRow(_ preset: CheatPreset) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(preset.name)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white)
+                Text("\(preset.code) · \(preset.kindText)")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.45))
+            }
+            Spacer(minLength: 6)
+            Button {
+                addPreset(preset)
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 30, height: 30)
+                    .background(.blue.opacity(0.7), in: Circle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+    }
+
     private var preview: CheatPatch? {
-        if useManual {
+        if entryKind == .ram { return nil }
+        if entryKind == .manual {
             var entry = CheatEntry(kind: .manual)
             entry.address = Int(manualAddress, radix: 16) ?? -1
             entry.value = Int(manualValue, radix: 16) ?? -1
@@ -400,7 +456,7 @@ struct CheatPanelView: View {
         errorText = nil
         var entry: CheatEntry
 
-        if useManual {
+        if entryKind == .manual {
             guard let address = Int(manualAddress, radix: 16),
                   let value = Int(manualValue, radix: 16) else {
                 errorText = "地址和数值要填十六进制，比如 8000 和 00"
@@ -411,22 +467,33 @@ struct CheatPanelView: View {
             entry.value = value
             entry.hasCompare = hasCompare
             entry.compare = Int(manualCompare, radix: 16) ?? 0
+        } else if entryKind == .ram {
+            entry = CheatEntry(kind: .ram)
+            entry.code = draftCode.uppercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            do {
+                _ = try RAMCheat.writes(from: entry.code)
+            } catch {
+                errorText = error.localizedDescription
+                return
+            }
         } else {
             entry = CheatEntry(kind: .gameGenie)
             entry.code = draftCode.uppercased().trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
-        do {
-            _ = try GameGenie.patch(for: entry)
-        } catch {
-            errorText = error.localizedDescription
-            return
+        if entry.kind != .ram {
+            do {
+                _ = try GameGenie.patch(for: entry)
+            } catch {
+                errorText = error.localizedDescription
+                return
+            }
         }
 
         entry.name = draftName.trimmingCharacters(in: .whitespacesAndNewlines)
         entry.enabled = true
         entries.append(entry)
-        runtime.updateCheats(entries, restart: true)
+        runtime.applyCheats(entries)
 
         draftCode = ""
         draftName = ""
@@ -434,25 +501,30 @@ struct CheatPanelView: View {
     }
 
     private func addPreset(_ preset: CheatPreset) {
-        guard !entries.contains(where: { displayName($0) == preset.code }) else { return }
-        var entry = CheatEntry(kind: .gameGenie)
+        guard !entries.contains(where: { $0.code == preset.code }) else { return }
+        var entry = CheatEntry(kind: preset.kind)
         entry.code = preset.code
-        entry.name = preset.name
+        entry.name = preset.note.isEmpty ? preset.name : "\(preset.name)：\(preset.note)"
         entry.enabled = true
-        guard (try? GameGenie.patch(for: entry)) != nil else { return }
+        switch preset.kind {
+        case .ram:
+            guard (try? RAMCheat.writes(from: preset.code)) != nil else { return }
+        case .manual, .gameGenie:
+            guard (try? GameGenie.patch(for: entry)) != nil else { return }
+        }
         entries.append(entry)
-        runtime.updateCheats(entries, restart: true)
+        runtime.applyCheats(entries)
     }
 
     private func toggle(_ entry: CheatEntry, enabled: Bool) {
         guard let index = entries.firstIndex(where: { $0.id == entry.id }) else { return }
         entries[index].enabled = enabled
-        runtime.updateCheats(entries, restart: true)
+        runtime.applyCheats(entries)
     }
 
     private func remove(_ entry: CheatEntry) {
         entries.removeAll { $0.id == entry.id }
-        runtime.updateCheats(entries, restart: true)
+        runtime.applyCheats(entries)
     }
 }
 
