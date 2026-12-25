@@ -2,7 +2,7 @@ name: iOS Build
 
 on:
   push:
-    branches: [main]
+    branches: [main, rom-diagnostics]
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened]
