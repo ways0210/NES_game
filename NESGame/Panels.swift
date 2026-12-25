@@ -196,6 +196,10 @@ struct CheatPanelView: View {
         PanelShell(title: "金手指", onClose: { dismiss() }) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    Text("只对《\(runtime.game.storedName)》生效")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white.opacity(0.5))
+
                     if entries.isEmpty {
                         Text("还没有金手指。点下面的「内置码库」可以直接挑，或者自己加。")
                             .font(.footnote)
@@ -236,7 +240,10 @@ struct CheatPanelView: View {
             entries = runtime.cheats
         }
         .sheet(isPresented: $showLibrary) {
-            CheatPresetSheet(addedCodes: Set(entries.map { displayName($0) })) { preset in
+            CheatPresetSheet(
+                addedCodes: Set(entries.map { displayName($0) }),
+                initialGame: CheatPresetLibrary.guessGame(fileName: runtime.game.storedName)
+            ) { preset in
                 addPreset(preset)
             }
         }
@@ -449,48 +456,68 @@ struct CheatPanelView: View {
     }
 }
 
-/// 内置码库：按游戏分组，点一下就能加进来，加完再自己开关。
+/// 内置码库：先选游戏，只显示这个游戏的码，点一下就能加进来。
 struct CheatPresetSheet: View {
     let addedCodes: Set<String>
+    let initialGame: String?
     let onPick: (CheatPreset) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @State private var selectedGame: String = ""
+
+    private var games: [String] { CheatPresetLibrary.games }
+
+    private var visiblePresets: [CheatPreset] {
+        selectedGame.isEmpty ? CheatPresetLibrary.all : CheatPresetLibrary.presets(for: selectedGame)
+    }
 
     var body: some View {
         NavigationStack {
             List {
-                ForEach(CheatPresetLibrary.games, id: \.self) { game in
-                    Section(game) {
-                        ForEach(CheatPresetLibrary.presets(for: game)) { preset in
-                            Button {
-                                onPick(preset)
-                                dismiss()
-                            } label: {
-                                HStack(spacing: 12) {
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(preset.name)
-                                            .font(.system(size: 15, weight: .semibold))
-                                            .foregroundStyle(.primary)
-                                        Text("\(preset.code) · \(preset.note)")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    if addedCodes.contains(preset.code) {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .foregroundStyle(.green)
-                                    } else {
-                                        Image(systemName: "plus.circle")
-                                            .foregroundStyle(.blue)
-                                    }
+                Section {
+                    Picker("游戏", selection: $selectedGame) {
+                        Text("全部游戏").tag("")
+                        ForEach(games, id: \.self) { game in
+                            Text(game).tag(game)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                } footer: {
+                    Text("每个游戏的金手指不一样，先挑你要玩的游戏，再点右边的加号。")
+                }
+
+                Section {
+                    ForEach(visiblePresets) { preset in
+                        Button {
+                            onPick(preset)
+                            dismiss()
+                        } label: {
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(preset.name)
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(.primary)
+                                    Text("\(preset.code) · \(preset.note)")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if addedCodes.contains(preset.code) {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .foregroundStyle(.green)
+                                } else {
+                                    Image(systemName: "plus.circle")
+                                        .foregroundStyle(.blue)
                                 }
                             }
                         }
                     }
+                } header: {
+                    Text(selectedGame.isEmpty ? "全部" : selectedGame)
                 }
 
                 Section {
-                    Text("码库只放能核对过的经典码。你要的游戏没在里面的话，把码发我，我加进去。")
+                    Text("码库只放我核对过的经典码。你要的游戏没在里面，把码发我，我加进去，以后就只剩开关了。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -500,6 +527,11 @@ struct CheatPresetSheet: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("关闭") { dismiss() }
+                }
+            }
+            .onAppear {
+                if selectedGame.isEmpty, let initialGame {
+                    selectedGame = initialGame
                 }
             }
         }
@@ -724,6 +756,30 @@ struct LayoutPanelView: View {
             }
 
             if !collapsed {
+                if let current = selected, current == .a || current == .b {
+                    HStack(spacing: 12) {
+                        Text("这个键")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.white.opacity(0.8))
+                        Picker("这个键", selection: Binding(
+                            get: { layout.isTurbo(current) },
+                            set: { newValue in
+                                layout.setTurbo(newValue, for: current)
+                                onChange()
+                            }
+                        )) {
+                            Text("单发").tag(false)
+                            Text("连发").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(width: 170)
+                        Text(layout.isTurbo(current) ? "按住不停发" : "按一下发一次")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.white.opacity(0.5))
+                        Spacer()
+                    }
+                }
+
                 if let current = selected {
                     sliderRow(
                         title: "这个键大小",

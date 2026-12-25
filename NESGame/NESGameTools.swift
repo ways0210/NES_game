@@ -253,6 +253,8 @@ struct PadLayout: Codable {
     var showSelectStart: Bool
     var showFast: Bool
     var combos: [ComboConfig]
+    /// 设成连发的主键（存 PadElement.rawValue），比如 A 键一直按着就自动连发。
+    var turboKeys: [String]
 
     init() {
         self.placements = [:]
@@ -264,6 +266,7 @@ struct PadLayout: Codable {
         self.showSelectStart = true
         self.showFast = true
         self.combos = []
+        self.turboKeys = []
     }
 
     /// 少一个字段也别把整套调好的布局丢掉。
@@ -279,6 +282,18 @@ struct PadLayout: Codable {
         self.showSelectStart = (try? container.decodeIfPresent(Bool.self, forKey: .showSelectStart)) ?? fallback.showSelectStart
         self.showFast = (try? container.decodeIfPresent(Bool.self, forKey: .showFast)) ?? fallback.showFast
         self.combos = (try? container.decodeIfPresent([ComboConfig].self, forKey: .combos)) ?? fallback.combos
+        self.turboKeys = (try? container.decodeIfPresent([String].self, forKey: .turboKeys)) ?? fallback.turboKeys
+    }
+
+    /// 这个键是不是设成了连发。
+    func isTurbo(_ element: PadElement) -> Bool {
+        turboKeys.contains(element.rawValue)
+    }
+
+    mutating func setTurbo(_ on: Bool, for element: PadElement) {
+        var keys = turboKeys.filter { $0 != element.rawValue }
+        if on { keys.append(element.rawValue) }
+        turboKeys = keys
     }
 
     func placement(for element: PadElement) -> PadPlacement {
@@ -292,6 +307,7 @@ struct PadLayout: Codable {
     /// 恢复默认布局。
     mutating func resetToDefaults() {
         placements = [:]
+        turboKeys = []
         globalScale = 1.0
         opacity = 0.85
         showTurbo = true
@@ -764,6 +780,26 @@ enum CheatPresetLibrary {
 
     static func presets(for game: String) -> [CheatPreset] {
         all.filter { $0.game == game }
+    }
+
+    /// 按 ROM 文件名猜这个游戏属于码库里的哪一项（猜不准就让用户自己选）。
+    static func guessGame(fileName: String) -> String? {
+        let raw = fileName.lowercased()
+        // 去掉点、空格、括号，避免 "Dr. Mario (U).nes" 这种拼不上。
+        let flat = raw.filter { $0.isLetter || $0.isNumber }
+        if flat.contains("drmario") || raw.contains("玛丽医生") || raw.contains("医生") {
+            return "俄罗斯方块医生 Dr. Mario"
+        }
+        if flat.contains("ghosts") || flat.contains("goblins") || raw.contains("魔界村") {
+            return "魔界村 Ghosts 'n Goblins"
+        }
+        if flat.contains("mario") || raw.contains("马里奥") {
+            if flat.contains("usa") || flat.contains("mario2") || flat.contains("smb2") {
+                return "超级马里奥 USA"
+            }
+            return "超级马里奥兄弟"
+        }
+        return nil
     }
 }
 

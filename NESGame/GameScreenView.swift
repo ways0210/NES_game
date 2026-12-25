@@ -243,6 +243,7 @@ actor NESGameRunner {
         let clock = ContinuousClock()
         let frameDuration = Duration.seconds(1.0 / 60.0)
         var deadline = clock.now
+        var fastTick = 0
 
         do {
             while !Task.isCancelled {
@@ -267,7 +268,15 @@ actor NESGameRunner {
                 }
 
                 if isFastForward {
-                    await Task.yield()
+                    // 快进：不限速，但每隔几帧仍然把画面推给界面，不然看起来像卡死。
+                    fastTick += 1
+                    if fastTick % 2 == 0 {
+                        continuation.yield(frame)
+                    }
+                    deadline = clock.now
+                    if fastTick % 4 == 0 {
+                        await Task.yield()
+                    }
                     continue
                 }
 
@@ -581,6 +590,11 @@ final class GameRuntime: ObservableObject {
         guard isFastForward != value else { return }
         isFastForward = value
         Task { await runner.setFastForward(value) }
+    }
+
+    func toggleFastForward() {
+        setFastForward(!isFastForward)
+        statusMessage = isFastForward ? "快进中，再点一下恢复常速" : nil
     }
 
     // MARK: 存档
@@ -1028,7 +1042,7 @@ struct PlayControls: View {
                     pillButton(.start, in: proxy.size)
                 }
                 if layout.isVisible(.fast) {
-                    pillButton(.fast, in: proxy.size)
+                    fastButton(in: proxy.size)
                 }
                 ForEach(layout.combos) { combo in
                     if combo.visible {
@@ -1088,13 +1102,27 @@ struct PlayControls: View {
         let diameter = 76.0 * placement.scale * layout.globalScale
         let key: PadKey = element == .a ? .a : .b
 
+        let isTurbo = layout.isTurbo(element)
+
         CircleButton(
             label: element == .a ? "A" : "B",
             color: color,
             opacity: layout.opacity,
             diameter: diameter,
-            onPress: { press(key) },
-            onRelease: { release(key) }
+            onPress: {
+                if isTurbo {
+                    runtime.pressTurbo(key)
+                } else {
+                    press(key)
+                }
+            },
+            onRelease: {
+                if isTurbo {
+                    runtime.releaseTurbo(key)
+                } else {
+                    release(key)
+                }
+            }
         )
         .position(x: size.width * placement.x, y: size.height * placement.y)
     }
@@ -1122,7 +1150,7 @@ struct PlayControls: View {
         let placement = layout.placement(for: element)
         let width = 68.0 * placement.scale * layout.globalScale
         let height = 38.0 * placement.scale * layout.globalScale
-        let title = element == .select ? "选择" : (element == .start ? "开始" : "快进")
+        let title = element == .select ? "选择" : "开始"
 
         PillButton(
             title: title,
@@ -1130,19 +1158,38 @@ struct PlayControls: View {
             width: width,
             height: height,
             onPress: {
-                switch element {
-                case .select: press(.select)
-                case .start: press(.start)
-                default: runtime.setFastForward(true)
+                if element == .select {
+                    press(.select)
+                } else {
+                    press(.start)
                 }
             },
             onRelease: {
-                switch element {
-                case .select: release(.select)
-                case .start: release(.start)
-                default: runtime.setFastForward(false)
+                if element == .select {
+                    release(.select)
+                } else {
+                    release(.start)
                 }
             }
+        )
+        .position(x: size.width * placement.x, y: size.height * placement.y)
+    }
+
+    /// 快进键：点一下就锁住加速，再点一下回到常速（长按也照样能加速）。
+    @ViewBuilder
+    private func fastButton(in size: CGSize) -> some View {
+        let placement = layout.placement(for: .fast)
+        let width = 68.0 * placement.scale * layout.globalScale
+        let height = 38.0 * placement.scale * layout.globalScale
+
+        PillButton(
+            title: runtime.isFastForward ? "快进中" : "快进",
+            opacity: layout.opacity,
+            width: width,
+            height: height,
+            active: runtime.isFastForward,
+            onPress: { runtime.toggleFastForward() },
+            onRelease: {}
         )
         .position(x: size.width * placement.x, y: size.height * placement.y)
     }
@@ -1205,6 +1252,7 @@ struct PillButton: View {
     let opacity: Double
     let width: Double
     let height: Double
+    var active: Bool = false
     let onPress: () -> Void
     let onRelease: () -> Void
 
@@ -1213,8 +1261,11 @@ struct PillButton: View {
             .font(.system(size: max(11, height * 0.34), weight: .semibold))
             .foregroundStyle(.white)
             .frame(width: width, height: height)
-            .background(.white.opacity(opacity * 0.22), in: Capsule())
-            .overlay(Capsule().stroke(.white.opacity(0.4), lineWidth: 1))
+            .background(
+                (active ? Color.orange : Color.white).opacity(active ? 0.55 : opacity * 0.22),
+                in: Capsule()
+            )
+            .overlay(Capsule().stroke(.white.opacity(active ? 0.85 : 0.4), lineWidth: 1))
             .contentShape(Capsule())
             .onLongPressGesture(minimumDuration: 0, maximumDistance: 80, pressing: { pressing in
                 if pressing { onPress() } else { onRelease() }
