@@ -122,6 +122,7 @@ final class GameLibrary: ObservableObject {
 struct GameLibraryView: View {
     @StateObject private var library = GameLibrary()
     @State private var showingImporter = false
+    @State private var showingSettings = false
     @State private var selectedGame: LocalGame?
     @State private var errorMessage: String?
 
@@ -142,6 +143,13 @@ struct GameLibraryView: View {
                             Text("离线红白机游戏厅").font(.subheadline).foregroundStyle(.secondary)
                         }
                         Spacer()
+                        Button { showingSettings = true } label: {
+                            Image(systemName: "gearshape.fill")
+                                .font(.headline)
+                                .foregroundStyle(.white.opacity(0.85))
+                                .frame(width: 46, height: 46)
+                                .background(.white.opacity(0.12), in: Circle())
+                        }
                         Button { showingImporter = true } label: {
                             Label("导入游戏", systemImage: "plus")
                                 .font(.headline)
@@ -202,6 +210,9 @@ struct GameLibraryView: View {
             }
             .toolbar(.hidden, for: .navigationBar)
             .onAppear { library.refresh() }
+            .sheet(isPresented: $showingSettings) {
+                GlobalSettingsView()
+            }
             .sheet(isPresented: $showingImporter) {
                 NESDocumentPicker { urls in
                     var failures: [String] = []

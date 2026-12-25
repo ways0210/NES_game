@@ -5,6 +5,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: macos-15-intel
@@ -56,3 +59,23 @@ jobs:
           path: NESGame-unsigned.ipa
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="build-$(date +%Y%m%d-%H%M%S)"
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          gh release create "$TAG" NESGame-unsigned.ipa \
+            --title "NES Game ${TAG} (${SHORT_SHA})" \
+            --notes "自动构建的未签名 ipa，用你自己的签名工具安装。提交：${SHORT_SHA}" \
+            --latest
+
+          # 只保留最近 5 个构建发布，旧的自动清理，避免仓库堆积。
+          gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq '.[].tag_name' | tail -n +6 | while read -r old; do
+              echo "清理旧发布 $old"
+              gh release delete "$old" --yes --cleanup-tag || true
+            done

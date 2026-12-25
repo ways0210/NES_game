@@ -1,0 +1,837 @@
+import Foundation
+
+// MARK: - 画面显示模式
+
+/// 游戏画面的显示比例。
+enum ScreenMode: String, Codable, CaseIterable, Identifiable {
+    /// 256x240 像素按 8:7 显示，像素不歪。
+    case pixel
+    /// 传统电视 4:3。
+    case tv
+    /// 铺满整个可显示区域（会拉伸）。
+    case stretch
+    /// 居中缩小，四周留黑边。
+    case window
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .pixel: return "原始像素 8:7"
+        case .tv: return "电视 4:3"
+        case .stretch: return "全屏拉伸"
+        case .window: return "小窗显示"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .pixel: return "像素不歪，方正原味"
+        case .tv: return "老电视比例，画面更宽"
+        case .stretch: return "铺满屏幕，会被拉扁"
+        case .window: return "居中缩小，四周留边"
+        }
+    }
+
+    /// 画面宽高比；nil 表示铺满容器（拉伸）。
+    var aspectRatio: Double? {
+        switch self {
+        case .pixel: return 256.0 / 240.0 * 8.0 / 7.0
+        case .tv: return 4.0 / 3.0
+        case .stretch: return nil
+        case .window: return 4.0 / 3.0
+        }
+    }
+
+    /// 相对容器的尺寸系数。
+    var windowScale: Double {
+        switch self {
+        case .window: return 0.78
+        default: return 1.0
+        }
+    }
+}
+
+// MARK: - 手柄按键定义
+
+/// 一个 NES 手柄按键。`mask` 与内核的 `Controller.Button.rawValue` 一致。
+enum PadKey: String, Codable, CaseIterable, Identifiable {
+    case a, b, select, start, up, down, left, right
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .a: return "A"
+        case .b: return "B"
+        case .select: return "选择"
+        case .start: return "开始"
+        case .up: return "上"
+        case .down: return "下"
+        case .left: return "左"
+        case .right: return "右"
+        }
+    }
+
+    var mask: UInt8 {
+        switch self {
+        case .a: return 0x01
+        case .b: return 0x02
+        case .select: return 0x04
+        case .start: return 0x08
+        case .up: return 0x10
+        case .down: return 0x20
+        case .left: return 0x40
+        case .right: return 0x80
+        }
+    }
+}
+
+/// 方向键的形态。
+enum DPadStyle: String, Codable, CaseIterable, Identifiable {
+    /// 十字键。
+    case cross
+    /// 经典摇杆（圆盘 + 可拖动的杆头）。
+    case stick
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .cross: return "十字键"
+        case .stick: return "经典摇杆"
+        }
+    }
+}
+
+/// 连发速度。
+enum TurboRate: String, Codable, CaseIterable, Identifiable {
+    case eight, fifteen, twenty
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .eight: return "每秒 8 次"
+        case .fifteen: return "每秒 15 次"
+        case .twenty: return "每秒 20 次"
+        }
+    }
+
+    /// 每秒按下的次数。
+    var perSecond: Double {
+        switch self {
+        case .eight: return 8
+        case .fifteen: return 15
+        case .twenty: return 20
+        }
+    }
+}
+
+// MARK: - 可拖动的手柄元素
+
+/// 手柄上可以被拖动、缩放的元素。
+enum PadElement: String, Codable, CaseIterable, Identifiable {
+    case dpad, a, b, turboA, turboB, select, start, fast
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .dpad: return "方向键"
+        case .a: return "A 键"
+        case .b: return "B 键"
+        case .turboA: return "A 连发"
+        case .turboB: return "B 连发"
+        case .select: return "选择"
+        case .start: return "开始"
+        case .fast: return "快进"
+        }
+    }
+
+    /// 是否为连发副键。
+    var isTurbo: Bool {
+        self == .turboA || self == .turboB
+    }
+
+    /// 默认位置与大小（坐标是相对屏幕安全区的 0...1）。
+    func defaultPlacement() -> PadPlacement {
+        switch self {
+        case .dpad:
+            return PadPlacement(x: 0.13, y: 0.62, scale: 1.0)
+        case .a:
+            return PadPlacement(x: 0.93, y: 0.70, scale: 1.0)
+        case .b:
+            return PadPlacement(x: 0.84, y: 0.76, scale: 1.0)
+        case .turboA:
+            return PadPlacement(x: 0.93, y: 0.47, scale: 0.82)
+        case .turboB:
+            return PadPlacement(x: 0.83, y: 0.53, scale: 0.82)
+        case .select:
+            return PadPlacement(x: 0.44, y: 0.88, scale: 0.62)
+        case .start:
+            return PadPlacement(x: 0.56, y: 0.88, scale: 0.62)
+        case .fast:
+            return PadPlacement(x: 0.68, y: 0.88, scale: 0.62)
+        }
+    }
+}
+
+/// 单个元素的位置、大小与可见性。
+struct PadPlacement: Codable {
+    /// 中心点横坐标，0...1。
+    var x: Double
+    /// 中心点纵坐标，0...1。
+    var y: Double
+    /// 尺寸系数。
+    var scale: Double
+    /// 是否显示。
+    var visible: Bool
+
+    init(x: Double, y: Double, scale: Double = 1.0, visible: Bool = true) {
+        self.x = x
+        self.y = y
+        self.scale = scale
+        self.visible = visible
+    }
+
+    /// 收敛到合法范围，避免拖出屏幕后找不回来。
+    func clamped() -> PadPlacement {
+        PadPlacement(
+            x: min(max(x, 0.02), 0.98),
+            y: min(max(y, 0.02), 0.98),
+            scale: min(max(scale, 0.5), 2.0),
+            visible: visible
+        )
+    }
+}
+
+/// 自定义组合键：一个按钮同时按下多个键。
+struct ComboConfig: Codable, Identifiable {
+    var id: UUID
+    var name: String
+    var keys: [PadKey]
+    var x: Double
+    var y: Double
+    var scale: Double
+    var visible: Bool
+
+    init(
+        id: UUID = UUID(),
+        name: String = "组合键",
+        keys: [PadKey] = [.a, .b],
+        x: Double = 0.5,
+        y: Double = 0.2,
+        scale: Double = 0.9,
+        visible: Bool = true
+    ) {
+        self.id = id
+        self.name = name
+        self.keys = keys
+        self.x = x
+        self.y = y
+        self.scale = scale
+        self.visible = visible
+    }
+
+    /// 组合键对应的按键掩码。
+    var mask: UInt8 {
+        keys.reduce(UInt8(0)) { $0 | $1.mask }
+    }
+}
+
+// MARK: - 整套手柄布局
+
+/// 一套完整的手柄布局，含位置、大小、透明度、方向键形态与组合键。
+struct PadLayout: Codable {
+    var placements: [String: PadPlacement]
+    var globalScale: Double
+    var opacity: Double
+    var dpadStyle: DPadStyle
+    var turboRate: TurboRate
+    var showTurbo: Bool
+    var showSelectStart: Bool
+    var showFast: Bool
+    var combos: [ComboConfig]
+
+    init() {
+        self.placements = [:]
+        self.globalScale = 1.0
+        self.opacity = 0.85
+        self.dpadStyle = .cross
+        self.turboRate = .fifteen
+        self.showTurbo = true
+        self.showSelectStart = true
+        self.showFast = true
+        self.combos = []
+    }
+
+    func placement(for element: PadElement) -> PadPlacement {
+        placements[element.rawValue] ?? element.defaultPlacement()
+    }
+
+    mutating func setPlacement(_ placement: PadPlacement, for element: PadElement) {
+        placements[element.rawValue] = placement.clamped()
+    }
+
+    /// 恢复默认布局。
+    mutating func resetToDefaults() {
+        placements = [:]
+        globalScale = 1.0
+        opacity = 0.85
+        showTurbo = true
+        showSelectStart = true
+        showFast = true
+    }
+
+    func isVisible(_ element: PadElement) -> Bool {
+        guard placement(for: element).visible else { return false }
+        if element.isTurbo { return showTurbo }
+        if element == .select || element == .start { return showSelectStart }
+        if element == .fast { return showFast }
+        return true
+    }
+}
+
+// MARK: - 全局设置
+
+/// 进入游戏时的行为。
+enum LaunchAction: String, Codable, CaseIterable, Identifiable {
+    /// 直接读取最近一次自动存档继续玩。
+    case resume
+    /// 每次从头开始。
+    case restart
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .resume: return "直接进入存档"
+        case .restart: return "重新开始"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .resume: return "打开游戏时自动接着上次的进度"
+        case .restart: return "每次都从开机画面重新开始"
+        }
+    }
+}
+
+/// 自动存档时机。
+enum AutoSavePolicy: String, Codable, CaseIterable, Identifiable {
+    case off
+    case exitOnly
+    case interval
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .off: return "关闭"
+        case .exitOnly: return "退出时存档"
+        case .interval: return "定时 + 退出时"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .off: return "只手动存"
+        case .exitOnly: return "正常退出或切到后台时存一次"
+        case .interval: return "每隔一段时间静默存一次，意外退出也能找回"
+        }
+    }
+}
+
+/// App 全局设置，全部持久化在 UserDefaults。
+struct AppSettings: Codable {
+    var screenMode: ScreenMode
+    var smoothPixels: Bool
+    var layout: PadLayout
+    var launchAction: LaunchAction
+    var autoSavePolicy: AutoSavePolicy
+    var autoSaveInterval: Double
+    var hapticsEnabled: Bool
+    var showScreenOverlayHint: Bool
+
+    init() {
+        self.screenMode = .tv
+        self.smoothPixels = false
+        self.layout = PadLayout()
+        self.launchAction = .restart
+        self.autoSavePolicy = .exitOnly
+        self.autoSaveInterval = 60
+        self.hapticsEnabled = true
+        self.showScreenOverlayHint = false
+    }
+}
+
+/// 设置的读写入口。
+final class SettingsStore {
+    static let shared = SettingsStore()
+
+    private let storageKey = "nes.settings.v1"
+    private(set) var settings: AppSettings
+
+    private init() {
+        if let data = UserDefaults.standard.data(forKey: storageKey),
+           let decoded = try? JSONDecoder().decode(AppSettings.self, from: data) {
+            settings = decoded
+        } else {
+            settings = AppSettings()
+        }
+    }
+
+    /// 修改并立即落盘。
+    func update(_ mutate: (inout AppSettings) -> Void) {
+        mutate(&settings)
+        if let data = try? JSONEncoder().encode(settings) {
+            UserDefaults.standard.set(data, forKey: storageKey)
+        }
+    }
+
+    /// 整体覆盖。
+    func replace(with newValue: AppSettings) {
+        settings = newValue
+        if let data = try? JSONEncoder().encode(settings) {
+            UserDefaults.standard.set(data, forKey: storageKey)
+        }
+    }
+}
+
+// MARK: - 金手指
+
+/// 一条金手指的类型。
+enum CheatKind: String, Codable {
+    case gameGenie
+    case manual
+
+    var title: String {
+        switch self {
+        case .gameGenie: return "Game Genie 码"
+        case .manual: return "手动地址"
+        }
+    }
+}
+
+/// 用户添加的一条金手指。
+struct CheatEntry: Codable, Identifiable {
+    var id: UUID
+    var name: String
+    var kind: CheatKind
+    var code: String
+    var address: Int
+    var value: Int
+    var hasCompare: Bool
+    var compare: Int
+    var enabled: Bool
+
+    init(
+        id: UUID = UUID(),
+        name: String = "",
+        kind: CheatKind = .gameGenie,
+        code: String = "",
+        address: Int = 0x8000,
+        value: Int = 0,
+        hasCompare: Bool = false,
+        compare: Int = 0,
+        enabled: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.kind = kind
+        self.code = code
+        self.address = address
+        self.value = value
+        self.hasCompare = hasCompare
+        self.compare = compare
+        self.enabled = enabled
+    }
+}
+
+/// 解码后的补丁。
+struct CheatPatch: Equatable {
+    var address: UInt16
+    var value: UInt8
+    var compare: UInt8?
+
+    var addressText: String {
+        String(format: "0x%04X", Int(address))
+    }
+
+    var valueText: String {
+        String(format: "0x%02X", Int(value))
+    }
+
+    var compareText: String {
+        guard let compare else { return "不校验" }
+        return String(format: "0x%02X", Int(compare))
+    }
+}
+
+enum CheatError: LocalizedError, Equatable {
+    case emptyCode
+    case badLength
+    case badCharacter(String)
+    case addressOutOfRange
+    case valueOutOfRange
+
+    var errorDescription: String? {
+        switch self {
+        case .emptyCode:
+            return "金手指不能为空"
+        case .badLength:
+            return "Game Genie 码只能是 6 位或 8 位"
+        case .badCharacter(let text):
+            return "含有不认识的字符「\(text)」，只能使用 A P Z L G I T Y E O X U K S V N"
+        case .addressOutOfRange:
+            return "地址要在 0x8000 到 0xFFFF 之间"
+        case .valueOutOfRange:
+            return "数值要在 0x00 到 0xFF 之间"
+        }
+    }
+}
+
+/// Game Genie 码解码。
+enum GameGenie {
+    static let letters: [Character] = Array("APZLGITYEOXUKSVN")
+
+    static func decode(_ raw: String) throws -> CheatPatch {
+        let cleaned = raw
+            .uppercased()
+            .filter { !$0.isWhitespace && $0 != "-" && $0 != "_" }
+        guard !cleaned.isEmpty else { throw CheatError.emptyCode }
+        guard cleaned.count == 6 || cleaned.count == 8 else { throw CheatError.badLength }
+
+        var n: [Int] = []
+        n.reserveCapacity(cleaned.count)
+        for character in cleaned {
+            guard let index = letters.firstIndex(of: character) else {
+                throw CheatError.badCharacter(String(character))
+            }
+            n.append(index)
+        }
+
+        let address = 0x8000
+            | ((n[3] & 7) << 12)
+            | ((n[5] & 7) << 8)
+            | ((n[4] & 8) << 8)
+            | ((n[2] & 7) << 4)
+            | ((n[1] & 8) << 4)
+            | (n[4] & 7)
+            | (n[3] & 8)
+
+        let last = cleaned.count == 8 ? n[7] : n[5]
+        let value = ((n[1] & 7) << 4)
+            | ((n[0] & 8) << 4)
+            | (n[0] & 7)
+            | (last & 8)
+
+        var compare: UInt8?
+        if cleaned.count == 8 {
+            let raw = ((n[7] & 7) << 4)
+                | ((n[6] & 8) << 4)
+                | (n[6] & 7)
+                | (n[5] & 8)
+            compare = UInt8(raw)
+        }
+
+        return CheatPatch(
+            address: UInt16(address),
+            value: UInt8(value),
+            compare: compare
+        )
+    }
+
+    /// 把一条金手指解码成补丁。
+    static func patch(for entry: CheatEntry) throws -> CheatPatch {
+        switch entry.kind {
+        case .gameGenie:
+            return try decode(entry.code)
+        case .manual:
+            guard entry.address >= 0x8000, entry.address <= 0xFFFF else {
+                throw CheatError.addressOutOfRange
+            }
+            guard entry.value >= 0, entry.value <= 0xFF else {
+                throw CheatError.valueOutOfRange
+            }
+            var compare: UInt8?
+            if entry.hasCompare {
+                guard entry.compare >= 0, entry.compare <= 0xFF else {
+                    throw CheatError.valueOutOfRange
+                }
+                compare = UInt8(entry.compare)
+            }
+            return CheatPatch(
+                address: UInt16(entry.address),
+                value: UInt8(entry.value),
+                compare: compare
+            )
+        }
+    }
+}
+
+/// 把金手指补丁写进 ROM。
+enum ROMPatcher {
+    struct Result {
+        var rom: [UInt8]
+        var applied: Int
+        var skipped: Int
+    }
+
+    /// 读取 iNES 头信息，返回 PRG 数据起点与大小。
+    static func prgInfo(_ rom: [UInt8]) -> (start: Int, size: Int)? {
+        guard rom.count >= 16 else { return nil }
+        let hasTrainer = (rom[6] & 0x04) != 0
+        let start = 16 + (hasTrainer ? 512 : 0)
+        guard start < rom.count else { return nil }
+
+        var size = Int(rom[4]) * 0x4000
+        let available = rom.count - start
+        if size <= 0 || size > available {
+            size = available
+        }
+        return (start, size)
+    }
+
+    /// Game Genie 是拦截 CPU 地址总线，所以同一个地址偏移在每一个 16KB bank 上都要生效。
+    static func apply(_ patches: [CheatPatch], to rom: [UInt8]) -> Result {
+        guard !patches.isEmpty else { return Result(rom: rom, applied: 0, skipped: 0) }
+        guard let info = prgInfo(rom) else { return Result(rom: rom, applied: 0, skipped: patches.count) }
+
+        var output = rom
+        var applied = 0
+        var skipped = 0
+        let bankCount = max(1, info.size / 0x4000)
+
+        for patch in patches {
+            let offsetInBank = Int(patch.address & 0x3FFF)
+            var hit = false
+            for bank in 0..<bankCount {
+                let index = info.start + bank * 0x4000 + offsetInBank
+                guard index < info.start + info.size, index < output.count else { continue }
+                if let compare = patch.compare, output[index] != compare { continue }
+                output[index] = patch.value
+                hit = true
+            }
+            if hit {
+                applied += 1
+            } else {
+                skipped += 1
+            }
+        }
+
+        return Result(rom: output, applied: applied, skipped: skipped)
+    }
+}
+
+/// 每款游戏各自一份金手指列表，存成一个 JSON 文件。
+final class CheatStore {
+    static let shared = CheatStore()
+
+    private let fileURL: URL
+    private var cache: [String: [CheatEntry]]
+
+    private init() {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        fileURL = base.appendingPathComponent("nes-cheats.json")
+        if let data = try? Data(contentsOf: fileURL),
+           let decoded = try? JSONDecoder().decode([String: [CheatEntry]].self, from: data) {
+            cache = decoded
+        } else {
+            cache = [:]
+        }
+    }
+
+    func cheats(for key: String) -> [CheatEntry] {
+        cache[key] ?? []
+    }
+
+    func setCheats(_ cheats: [CheatEntry], for key: String) {
+        if cheats.isEmpty {
+            cache.removeValue(forKey: key)
+        } else {
+            cache[key] = cheats
+        }
+        persist()
+    }
+
+    /// 已启用的补丁。
+    func patches(for key: String) -> [CheatPatch] {
+        cheats(for: key)
+            .filter { $0.enabled }
+            .compactMap { try? GameGenie.patch(for: $0) }
+    }
+
+    private func persist() {
+        guard let data = try? JSONEncoder().encode(cache) else { return }
+        try? data.write(to: fileURL, options: .atomic)
+    }
+}
+
+// MARK: - 存档
+
+/// 存档文件编解码：魔数 + ROM 校验 + 帧数 + RLE 压过的按键日志。
+enum SaveCodec {
+    static let magic: [UInt8] = Array("NESSAVE1".utf8)
+
+    /// FNV-1a，用来确认存档和 ROM 是同一个游戏。
+    static func hash(_ bytes: [UInt8]) -> UInt32 {
+        var value: UInt32 = 2166136261
+        for byte in bytes {
+            value ^= UInt32(byte)
+            value = value &* 16777619
+        }
+        return value
+    }
+
+    static func encode(inputs: [UInt8], romHash: UInt32) -> Data {
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(inputs.count / 4 + 16)
+        bytes.append(contentsOf: magic)
+        appendUInt32(romHash, to: &bytes)
+        appendUInt32(UInt32(inputs.count), to: &bytes)
+
+        var index = 0
+        while index < inputs.count {
+            let value = inputs[index]
+            var run = 1
+            while index + run < inputs.count, inputs[index + run] == value, run < 255 {
+                run += 1
+            }
+            bytes.append(value)
+            bytes.append(UInt8(run))
+            index += run
+        }
+        return Data(bytes)
+    }
+
+    static func decode(_ data: Data) -> (inputs: [UInt8], romHash: UInt32)? {
+        let bytes = [UInt8](data)
+        guard bytes.count >= 16 else { return nil }
+        guard Array(bytes[0..<8]) == magic else { return nil }
+        let hash = readUInt32(bytes, at: 8)
+        let frames = Int(readUInt32(bytes, at: 12))
+
+        var inputs: [UInt8] = []
+        inputs.reserveCapacity(frames)
+        var index = 16
+        while index + 1 < bytes.count {
+            let value = bytes[index]
+            let run = Int(bytes[index + 1])
+            if run > 0 {
+                inputs.append(contentsOf: repeatElement(value, count: run))
+            }
+            index += 2
+        }
+        guard inputs.count >= frames else { return nil }
+        if inputs.count > frames {
+            inputs.removeLast(inputs.count - frames)
+        }
+        return (inputs, hash)
+    }
+
+    private static func appendUInt32(_ value: UInt32, to bytes: inout [UInt8]) {
+        bytes.append(UInt8(value & 0xFF))
+        bytes.append(UInt8((value >> 8) & 0xFF))
+        bytes.append(UInt8((value >> 16) & 0xFF))
+        bytes.append(UInt8((value >> 24) & 0xFF))
+    }
+
+    private static func readUInt32(_ bytes: [UInt8], at offset: Int) -> UInt32 {
+        UInt32(bytes[offset])
+            | (UInt32(bytes[offset + 1]) << 8)
+            | (UInt32(bytes[offset + 2]) << 16)
+            | (UInt32(bytes[offset + 3]) << 24)
+    }
+}
+
+/// 一个存档位的信息。
+struct SaveSlotInfo: Identifiable {
+    let id: Int
+    let date: Date?
+    let frames: Int
+
+    var occupied: Bool {
+        date != nil
+    }
+
+    var framesText: String {
+        let total = Double(frames) / 60.0
+        let minutes = Int(total) / 60
+        let seconds = Int(total) % 60
+        return String(format: "%d:%02d", minutes, seconds)
+    }
+
+    var dateText: String {
+        guard let date else { return "空存档位" }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_Hans_CN")
+        formatter.dateFormat = "MM-dd HH:mm"
+        return formatter.string(from: date)
+    }
+}
+
+/// 存档位读写。每个游戏一个目录，默认 4 个手动位 + 1 个自动位。
+final class SaveStateStore {
+    static let shared = SaveStateStore()
+
+    static let manualSlotCount = 4
+    static let autoSlot = 0
+
+    private let root: URL
+
+    private init() {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        root = base.appendingPathComponent("Saves", isDirectory: true)
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    }
+
+    private func directory(for key: String) -> URL {
+        let safeKey = key.replacingOccurrences(of: "/", with: "_")
+        let url = root.appendingPathComponent(safeKey, isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    private func fileURL(for key: String, slot: Int) -> URL {
+        directory(for: key).appendingPathComponent("slot\(slot).sav")
+    }
+
+    @discardableResult
+    func save(inputs: [UInt8], romHash: UInt32, key: String, slot: Int) -> Bool {
+        let data = SaveCodec.encode(inputs: inputs, romHash: romHash)
+        do {
+            try data.write(to: fileURL(for: key, slot: slot), options: .atomic)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    func load(key: String, slot: Int, romHash: UInt32) -> [UInt8]? {
+        guard let data = try? Data(contentsOf: fileURL(for: key, slot: slot)) else { return nil }
+        guard let decoded = SaveCodec.decode(data) else { return nil }
+        guard decoded.romHash == romHash else { return nil }
+        return decoded.inputs
+    }
+
+    func info(key: String, slot: Int) -> SaveSlotInfo {
+        let url = fileURL(for: key, slot: slot)
+        guard let data = try? Data(contentsOf: url), let decoded = SaveCodec.decode(data) else {
+            return SaveSlotInfo(id: slot, date: nil, frames: 0)
+        }
+        let date = (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date) ?? nil
+        return SaveSlotInfo(id: slot, date: date, frames: decoded.inputs.count)
+    }
+
+    func delete(key: String, slot: Int) {
+        try? FileManager.default.removeItem(at: fileURL(for: key, slot: slot))
+    }
+
+    var hasAutoSave: Bool {
+        false
+    }
+}
