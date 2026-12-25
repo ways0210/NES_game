@@ -21,6 +21,8 @@ final class GameRuntime: ObservableObject {
         guard playTask == nil else { return }
         playTask = Task {
             do {
+                // Ensure any previous session has fully stopped before loading a new cartridge.
+                await runner.stop()
                 let data = try Data(contentsOf: romURL)
                 let cartridge = try NES.Cartridge(bytes: Array(data))
                 try await runner.load(cartridge: cartridge)
