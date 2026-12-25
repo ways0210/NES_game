@@ -18,6 +18,8 @@ final class GameLibrary: ObservableObject {
         loadIndex()
     }
 
+    func refresh() { loadIndex() }
+
     // ROM 文件放 Documents，开启文件共享后可在「文件 App → 我的 iPhone」中访问。
     private var gamesURL: URL {
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -199,6 +201,7 @@ struct GameLibraryView: View {
                 .padding(24)
             }
             .toolbar(.hidden, for: .navigationBar)
+            .onAppear { library.refresh() }
             .sheet(isPresented: $showingImporter) {
                 NESDocumentPicker { urls in
                     var failures: [String] = []
