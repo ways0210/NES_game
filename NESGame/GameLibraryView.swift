@@ -109,6 +109,7 @@ final class GameLibrary: ObservableObject {
 
     func delete(_ game: LocalGame) {
         try? FileManager.default.removeItem(at: gamesURL.appendingPathComponent(game.storedName))
+        GameGroupStore.assign(game, to: nil)
         games.removeAll { $0.id == game.id }
         saveIndex()
     }
@@ -119,6 +120,7 @@ final class GameLibrary: ObservableObject {
             try? FileManager.default.removeItem(at: gamesURL.appendingPathComponent(game.storedName))
         }
         games.removeAll()
+        GameGroupStore.clearAssignments()
         saveIndex()
         GameCoverStore.clearCache()
     }
@@ -425,6 +427,10 @@ enum GameGroupStore {
         if let group { values[game.id.uuidString] = group }
         else { values.removeValue(forKey: game.id.uuidString) }
         assignments = values
+    }
+
+    static func clearAssignments() {
+        assignments = [:]
     }
 
     static func add(_ name: String) {
