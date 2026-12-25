@@ -211,7 +211,7 @@ enum GameCoverMatcher {
 
         // 去掉开头的编号。
         name = name.replacingOccurrences(
-            of: #"^\\s*\\d+[、.．_ -]*"#,
+            of: #"^\s*\d+[、.．_ -]*"#,
             with: "",
             options: .regularExpression
         )
@@ -271,7 +271,7 @@ private enum GameCoverStore {
         let normalizedHTML = html
             .replacingOccurrences(of: "&quot;", with: "\"")
             .replacingOccurrences(of: "&amp;", with: "&")
-        let pattern = #""murl"\\s*:\\s*"([^"]+)""#
+        let pattern = #""murl"\s*:\s*"([^"]+)""#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
         let range = NSRange(normalizedHTML.startIndex..., in: normalizedHTML)
         let matches = regex.matches(in: normalizedHTML, range: range)
@@ -304,7 +304,7 @@ private enum GameCoverStore {
     private static func makeSearchURL(keyword: String) -> URL? {
         var components = URLComponents(string: "https://www.bing.com/images/search")
         components?.queryItems = [
-            URLQueryItem(name: "q", value: "\\(keyword) FC NES 游戏封面 box art"),
+            URLQueryItem(name: "q", value: "\(keyword) FC NES 游戏封面 box art"),
             URLQueryItem(name: "form", value: "HDRSC3")
         ]
         return components?.url
