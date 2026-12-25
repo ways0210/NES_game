@@ -617,7 +617,7 @@ enum CheatError: LocalizedError, Equatable {
 
 /// 老式“改内存”金手指：04C2-02-FFFF / 0076-01-0A / 07D0-07D7:0E / 0600:04 这几种写法。
 enum RAMCheat {
-    struct Write: Equatable {
+    struct Write: Equatable, Sendable {
         var address: UInt16
         var value: UInt8
     }
