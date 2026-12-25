@@ -11,6 +11,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Prepare app icon
+        run: sips -z 1024 1024 NESGame/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+
       - name: Build for iPhone and iPad
         run: |
           xcodebuild \
