@@ -9,7 +9,6 @@
   A10000000000000000000003 = { isa = PBXBuildFile; fileRef = A10000000000000000000006; };
   A1000000000000000000000C = { isa = PBXBuildFile; fileRef = A1000000000000000000000B; };
   A1000000000000000000000D = { isa = PBXBuildFile; productRef = A10000000000000000000061; };
-  A1000000000000000000000E = { isa = PBXBuildFile; productRef = A10000000000000000000062; };
   A10000000000000000000004 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NESGameApp.swift; sourceTree = "<group>"; };
   A10000000000000000000005 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameLibraryView.swift; sourceTree = "<group>"; };
   A10000000000000000000006 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameScreenView.swift; sourceTree = "<group>"; };
@@ -32,7 +31,6 @@
   A10000000000000000000053 = { isa = XCBuildConfiguration; buildSettings = { SDKROOT = iphoneos; }; name = Release; };
   A10000000000000000000060 = { isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/mazjap/SwiftNES.git"; requirement = { kind = revision; revision = 99f534fdebff89d9133e706232bf901b369460a2; }; };
   A10000000000000000000061 = { isa = XCSwiftPackageProductDependency; package = A10000000000000000000060; productName = SwiftNES; };
-  A10000000000000000000062 = { isa = XCSwiftPackageProductDependency; package = A10000000000000000000060; productName = SwiftNESRunner; };
  };
  rootObject = A10000000000000000000031;
 }
