@@ -14,6 +14,9 @@ jobs:
       - name: Prepare app icon
         run: sips -z 1024 1024 NESGame/Assets.xcassets/AppIcon.appiconset/AppIcon.png
 
+      - name: Resolve Swift packages
+        run: xcodebuild -resolvePackageDependencies -project NESGame.xcodeproj -scheme NESGame
+
       - name: Build for iPhone and iPad
         run: |
           xcodebuild \
