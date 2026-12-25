@@ -201,7 +201,7 @@ actor NESGameRunner {
 
     /// 返回灰屏诊断需要的内核运行进度，不暴露 ROM 内容。
     func diagnosticSnapshot() -> String {
-        "CPU累计周期：\\(emulator.cpu.clockCycleCount)；模拟器已完成帧数：\\(completedFrames)"
+        "CPU累计周期：\(emulator.cpu.clockCycleCount)；模拟器已完成帧数：\(completedFrames)"
     }
 
     /// 读出内部 RAM（2KB），给内存搜索用。
@@ -299,6 +299,7 @@ actor NESGameRunner {
                 applyRAMCheats()
                 emulator.setInputs(playerOne: NES.Controller.Button(rawValue: pendingButtons))
                 let frame = try emulator.stepFrame()
+                completedFrames &+= 1
 
                 // 把这一帧的音频丢给播放器；快进时不播（会糊成噪音），但仍然要取走。
                 let samples = emulator.apu.takeAudioSamples()
@@ -1006,7 +1007,7 @@ final class GameRuntime: ObservableObject {
                 guard let self else { return }
                 let runtime = await self.runner.diagnosticSnapshot()
                 NESDiagnosticLog.append(
-                    "疑似灰屏：连续180帧采样画面仅有不超过2种颜色；\\(runtime)",
+                    "疑似灰屏：连续180帧采样画面仅有不超过2种颜色；\(runtime)",
                     game: self.game.title,
                     fileName: self.game.fileName,
                     bytes: self.romBytes
