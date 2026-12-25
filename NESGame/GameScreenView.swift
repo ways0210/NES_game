@@ -2,14 +2,78 @@ import SwiftUI
 import UIKit
 import CoreGraphics
 import SwiftNES
-import SwiftNESRunner
+
+/// Runs the NES core on a dedicated actor. The frame loop remains actor-isolated,
+/// avoiding the upstream SwiftNESRunner detached-task Sendable conflict.
+private actor NESGameRunner {
+    private let emulator = NES()
+    private var runningTask: Task<Void, Never>?
+
+    func load(cartridge: NES.Cartridge) {
+        guard runningTask == nil else { return }
+        emulator.load(cartridge: cartridge)
+    }
+
+    func setInputs(_ buttons: NES.Controller.Button) {
+        emulator.setInputs(playerOne: buttons)
+    }
+
+    func start() throws -> AsyncThrowingStream<NES.Frame, Error> {
+        guard runningTask == nil else {
+            throw NSError(domain: "NESGame", code: 1, userInfo: [NSLocalizedDescriptionKey: "游戏正在运行"])
+        }
+
+        let (stream, continuation) = AsyncThrowingStream<NES.Frame, Error>.makeStream(
+            bufferingPolicy: .bufferingNewest(1)
+        )
+
+        runningTask = Task {
+            let clock = ContinuousClock()
+            var deadline = clock.now
+            let frameDuration = Duration.seconds(1.0 / 60.0)
+
+            do {
+                while !Task.isCancelled {
+                    let frame = try emulator.stepFrame()
+                    continuation.yield(frame)
+                    deadline += frameDuration
+                    let now = clock.now
+                    if now < deadline {
+                        try await clock.sleep(until: deadline, tolerance: .milliseconds(2))
+                    } else {
+                        deadline = now
+                        await Task.yield()
+                    }
+                }
+                continuation.finish()
+            } catch is CancellationError {
+                continuation.finish()
+            } catch {
+                continuation.finish(throwing: error)
+            }
+            runningTask = nil
+        }
+
+        continuation.onTermination = { _ in
+            Task { await self.stop() }
+        }
+        return stream
+    }
+
+    func stop() async {
+        guard let task = runningTask else { return }
+        task.cancel()
+        await task.value
+    }
+}
 
 @MainActor
 final class GameRuntime: ObservableObject {
     @Published var frame: CGImage?
     @Published var errorMessage: String?
 
-    let runner = NESGameRunner()\n    private var heldButtons: NES.Controller.Button = []
+    let runner = NESGameRunner()
+    private var heldButtons: NES.Controller.Button = []
     private let romURL: URL
     private var playTask: Task<Void, Never>?
 
@@ -21,37 +85,42 @@ final class GameRuntime: ObservableObject {
         guard playTask == nil else { return }
         playTask = Task {
             do {
-                // Ensure any previous session has fully stopped before loading a new cartridge.
                 await runner.stop()
                 let data = try Data(contentsOf: romURL)
                 let cartridge = try NES.Cartridge(bytes: Array(data))
-                try await runner.load(cartridge: cartridge)
-                let stream = try await runner.start(framesPerSecond: 60)
-                for try await output in stream {
+                await runner.load(cartridge: cartridge)
+                let stream = try await runner.start()
+                for try await nextFrame in stream {
                     guard !Task.isCancelled else { break }
-                    if case let .frame(nextFrame) = output {
-                        frame = Self.makeImage(nextFrame)
-                    }
+                    frame = Self.makeImage(nextFrame)
                 }
             } catch {
                 errorMessage = error.localizedDescription
             }
+            playTask = nil
         }
     }
 
     func stop() {
         playTask?.cancel()
         playTask = nil
-        Task { await runner.stop() }
-        runner.controllers.releaseAll()
+        heldButtons = []
+        Task {
+            await runner.setInputs([])
+            await runner.stop()
+        }
     }
 
     func press(_ button: NES.Controller.Button) {
-        heldButtons.insert(button)\n        let buttons = heldButtons\n        Task { await runner.setInputs(buttons) }
+        heldButtons.insert(button)
+        let buttons = heldButtons
+        Task { await runner.setInputs(buttons) }
     }
 
     func release(_ button: NES.Controller.Button) {
-        heldButtons.remove(button)\n        let buttons = heldButtons\n        Task { await runner.setInputs(buttons) }
+        heldButtons.remove(button)
+        let buttons = heldButtons
+        Task { await runner.setInputs(buttons) }
     }
 
     private static func makeImage(_ frame: NES.Frame) -> CGImage? {
