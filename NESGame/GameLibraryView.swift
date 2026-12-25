@@ -196,6 +196,163 @@ final class GameLibrary: ObservableObject {
     }
 }
 
+// MARK: - 游戏封面：按原始文件名提取关键词，下载后缓存在本机
+
+enum GameCoverMatcher {
+    static func keyword(for game: LocalGame) -> String {
+        var name = (game.fileName as NSString).deletingPathExtension
+        if name.isEmpty { name = game.title }
+        name = name
+            .replacingOccurrences(of: "－", with: "-")
+            .replacingOccurrences(of: "—", with: "-")
+            .replacingOccurrences(of: "–", with: "-")
+            .replacingOccurrences(of: "＿", with: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // 去掉开头的编号。
+        name = name.replacingOccurrences(
+            of: #"^\\s*\\d+[、.．_ -]*"#,
+            with: "",
+            options: .regularExpression
+        )
+
+        // 去掉常见游戏分类标签，只处理名称最前面的标签。
+        let categories = [
+            "动作", "射击", "冒险", "益智", "体育", "竞速", "格斗",
+            "角色扮演", "策略", "休闲", "模拟", "闯关", "飞行",
+            "赛车", "棋牌", "动作类", "射击类", "其他"
+        ]
+        for category in categories {
+            let prefix = category + " "
+            if name.hasPrefix(prefix) {
+                name = String(name.dropFirst(prefix.count))
+                break
+            }
+        }
+
+        // 横杠后通常是无限命、加血版、加强版等改版说明。
+        if let separator = name.firstIndex(where: { "-_（([".contains($0) }) {
+            name = String(name[..<separator])
+        }
+        return name.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+private enum GameCoverStore {
+    private static var cacheDirectory: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let folder = base.appendingPathComponent("GameCovers", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
+    private static func cacheURL(for keyword: String) -> URL {
+        let key = Data(keyword.utf8).base64EncodedString()
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "=", with: "")
+        return cacheDirectory.appendingPathComponent(key + ".img")
+    }
+
+    static func image(for keyword: String) async -> UIImage? {
+        guard !keyword.isEmpty else { return nil }
+        let destination = cacheURL(for: keyword)
+        if let data = try? Data(contentsOf: destination), let image = UIImage(data: data) {
+            return image
+        }
+
+        guard let searchURL = makeSearchURL(keyword: keyword),
+              let (htmlData, _) = try? await URLSession.shared.data(from: searchURL),
+              let html = String(data: htmlData, encoding: .utf8) else {
+            return nil
+        }
+
+        // Bing 图片搜索结果中 murl 是原图地址；只取少量候选，避免无意义地大量下载。
+        let normalizedHTML = html
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&amp;", with: "&")
+        let pattern = #""murl"\\s*:\\s*"([^"]+)""#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let range = NSRange(normalizedHTML.startIndex..., in: normalizedHTML)
+        let matches = regex.matches(in: normalizedHTML, range: range)
+
+        for match in matches.prefix(8) {
+            guard let valueRange = Range(match.range(at: 1), in: normalizedHTML) else { continue }
+            let raw = String(normalizedHTML[valueRange])
+                .replacingOccurrences(of: "\\/", with: "/")
+                .replacingOccurrences(of: "\\u0026", with: "&")
+                .replacingOccurrences(of: "\\u003d", with: "=")
+            guard let imageURL = URL(string: raw),
+                  let scheme = imageURL.scheme?.lowercased(),
+                  scheme == "https" || scheme == "http" else { continue }
+
+            var request = URLRequest(url: imageURL)
+            request.timeoutInterval = 12
+            request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+            guard let (imageData, response) = try? await URLSession.shared.data(for: request),
+                  (response as? HTTPURLResponse)?.statusCode == 200,
+                  imageData.count > 1_000,
+                  imageData.count < 12 * 1024 * 1024,
+                  let image = UIImage(data: imageData) else { continue }
+
+            try? imageData.write(to: destination, options: .atomic)
+            return image
+        }
+        return nil
+    }
+
+    private static func makeSearchURL(keyword: String) -> URL? {
+        var components = URLComponents(string: "https://www.bing.com/images/search")
+        components?.queryItems = [
+            URLQueryItem(name: "q", value: "\\(keyword) FC NES 游戏封面 box art"),
+            URLQueryItem(name: "form", value: "HDRSC3")
+        ]
+        return components?.url
+    }
+}
+
+private struct GameCoverView: View {
+    let keyword: String
+    @State private var cover: UIImage?
+    @State private var isLoading = false
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 12)
+                .fill(LinearGradient(
+                    colors: [.indigo.opacity(0.8), .purple.opacity(0.65)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ))
+
+            if let cover {
+                Image(uiImage: cover)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Image(systemName: "gamecontroller.fill")
+                    .font(.system(size: 30))
+                    .foregroundStyle(.white.opacity(0.9))
+                if isLoading {
+                    ProgressView()
+                        .tint(.white)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                        .padding(8)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 168)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .task(id: keyword) {
+            guard !keyword.isEmpty else { return }
+            isLoading = true
+            cover = await GameCoverStore.image(for: keyword)
+            isLoading = false
+        }
+    }
+}
+
 struct GameLibraryView: View {
     @StateObject private var library = GameLibrary()
     @State private var showingImporter = false
@@ -341,15 +498,7 @@ struct GameLibraryView: View {
                                 ForEach(filteredGames) { game in
                                     Button { selectedGame = game } label: {
                                         VStack(alignment: .leading, spacing: 6) {
-                                            ZStack {
-                                                RoundedRectangle(cornerRadius: 12)
-                                                    .fill(LinearGradient(colors: [.indigo.opacity(0.8), .purple.opacity(0.65)],
-                                                                         startPoint: .topLeading, endPoint: .bottomTrailing))
-                                                Image(systemName: "gamecontroller.fill")
-                                                    .font(.system(size: 26))
-                                                    .foregroundStyle(.white.opacity(0.9))
-                                            }
-                                            .frame(height: 68)
+                                            GameCoverView(keyword: GameCoverMatcher.keyword(for: game))
                                             Text(game.title)
                                                 .font(.subheadline.weight(.semibold))
                                                 .lineLimit(1)
