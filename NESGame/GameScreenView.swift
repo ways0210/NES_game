@@ -540,6 +540,7 @@ final class GameRuntime: ObservableObject {
         guard romBytes.count >= 16 else {
             errorMessage = "这不是有效的 NES 文件"
             NESDiagnosticLog.append("ROM文件头校验失败", game: game.title, fileName: game.fileName, bytes: romBytes, error: errorMessage)
+            NESDiagnosticLog.endSession()
             isLoading = false
             return
         }
