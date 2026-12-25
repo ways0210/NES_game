@@ -6,6 +6,9 @@ import Foundation
 struct GlobalSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var settings: AppSettings
+    @AppStorage("nes.category.mode") private var categoryMode = "automatic"
+    @State private var customGroups = GameGroupStore.groups
+    @State private var newGroupName = ""
 
     init() {
         _settings = State(initialValue: SettingsStore.shared.settings)
@@ -14,6 +17,64 @@ struct GlobalSettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Picker("分类方式", selection: $categoryMode) {
+                        Text("按游戏属性自动分类").tag("automatic")
+                        Text("手动选择分组").tag("manual")
+                    }
+                    Text(categoryMode == "automatic"
+                         ? "根据游戏名称和关键词自动归类，无法确定的游戏放入「其它」。"
+                         : "长按游戏卡片选择「移动到分组」，也可以在这里创建、删除和调整分组顺序。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } header: {
+                    Text("游戏分类")
+                }
+
+                if categoryMode == "manual" {
+                    Section {
+                        HStack {
+                            TextField("新分组名称", text: $newGroupName)
+                                .textInputAutocapitalization(.never)
+                            Button("添加") {
+                                let name = newGroupName.trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard !name.isEmpty else { return }
+                                GameGroupStore.add(name)
+                                customGroups = GameGroupStore.groups
+                                newGroupName = ""
+                            }
+                            .disabled(newGroupName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                        if customGroups.isEmpty {
+                            Text("还没有自定义分组，未分组的游戏会显示在「其它」。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(customGroups, id: \.self) { group in
+                                HStack {
+                                    Text(group)
+                                    Spacer()
+                                    Button(role: .destructive) {
+                                        GameGroupStore.delete(group)
+                                        customGroups = GameGroupStore.groups
+                                    } label: {
+                                        Image(systemName: "trash")
+                                    }
+                                    .buttonStyle(.borderless)
+                                }
+                            }
+                            .onMove { source, destination in
+                                customGroups.move(fromOffsets: source, toOffset: destination)
+                                GameGroupStore.groups = customGroups
+                            }
+                        }
+                    } header: {
+                        Text("我的分组")
+                    } footer: {
+                        Text("点击右上角编辑，可拖动分组调整显示顺序。删除分组不会删除游戏，只会将其中的游戏移至「其它」。")
+                    }
+                }
+
                 Section {
                     Picker("进入游戏时", selection: binding(\.launchAction)) {
                         ForEach(LaunchAction.allCases) { action in
@@ -140,6 +201,11 @@ struct GlobalSettingsView: View {
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    if categoryMode == "manual" && !customGroups.isEmpty {
+                        EditButton()
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }
                 }
