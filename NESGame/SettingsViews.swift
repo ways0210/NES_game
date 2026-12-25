@@ -428,7 +428,7 @@ private struct ROMDiagnosticsView: View {
                 }
 
                 Section("诊断提示") {
-                    ForEach(Array(report.warnings.enumerated()), id: \.offset) { _, warning in
+                    ForEach(report.warnings, id: \.self) { warning in
                         Label(warning, systemImage: "info.circle")
                             .font(.subheadline)
                             .fixedSize(horizontal: false, vertical: true)
