@@ -153,6 +153,7 @@ actor NESGameRunner {
     private var pendingButtons: UInt8 = 0
     private var isPaused = false
     private var isFastForward = false
+    private var fastRate: Double = 2
 
     init(audio: AudioOutput) {
         self.audio = audio
@@ -178,8 +179,9 @@ actor NESGameRunner {
         isPaused = value
     }
 
-    func setFastForward(_ value: Bool) {
+    func setFastForward(_ value: Bool, rate: Double) {
         isFastForward = value
+        fastRate = max(1.0, rate)
     }
 
     /// 当前累计的按键日志（每帧 1 字节）。
@@ -268,13 +270,18 @@ actor NESGameRunner {
                 }
 
                 if isFastForward {
-                    // 快进：不限速，但每隔几帧仍然把画面推给界面，不然看起来像卡死。
+                    // 快进：按设置的倍速跑，每隔几帧仍然把画面推给界面，不然看起来像卡死。
                     fastTick += 1
                     if fastTick % 2 == 0 {
                         continuation.yield(frame)
                     }
-                    deadline = clock.now
-                    if fastTick % 4 == 0 {
+                    let interval = Duration.seconds(1.0 / (60.0 * max(1.0, fastRate)))
+                    deadline = deadline.advanced(by: interval)
+                    let ffNow = clock.now
+                    if ffNow < deadline {
+                        try await clock.sleep(until: deadline, tolerance: .milliseconds(1))
+                    } else {
+                        deadline = ffNow
                         await Task.yield()
                     }
                     continue
@@ -596,7 +603,8 @@ final class GameRuntime: ObservableObject {
     func setFastForward(_ value: Bool) {
         guard isFastForward != value else { return }
         isFastForward = value
-        Task { await runner.setFastForward(value) }
+        let rate = SettingsStore.shared.settings.layout.fastRate.multiplier
+        Task { await runner.setFastForward(value, rate: rate) }
     }
 
     func toggleFastForward() {

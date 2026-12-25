@@ -258,6 +258,31 @@ struct ComboConfig: Codable, Identifiable {
     }
 }
 
+/// 快进倍速。
+enum FastRate: String, Codable, CaseIterable, Identifiable {
+    case x15, x2, x3, x8
+
+    var id: String { rawValue }
+
+    var multiplier: Double {
+        switch self {
+        case .x15: return 1.5
+        case .x2: return 2
+        case .x3: return 3
+        case .x8: return 8
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .x15: return "1.5 倍"
+        case .x2: return "2 倍"
+        case .x3: return "3 倍"
+        case .x8: return "8 倍"
+        }
+    }
+}
+
 // MARK: - 整套手柄布局
 
 /// 一套完整的手柄布局，含位置、大小、透明度、方向键形态与组合键。
@@ -271,6 +296,8 @@ struct PadLayout: Codable {
     var showSelectStart: Bool
     var showFast: Bool
     var combos: [ComboConfig]
+    /// 快进用几倍速。
+    var fastRate: FastRate
     /// 明确设成连发的元素（PadElement.rawValue）。
     var turboKeys: [String]
     /// 明确设成单发的元素；没写在这两个数组里的，按元素默认（副键连发、A/B 单发）。
@@ -286,6 +313,7 @@ struct PadLayout: Codable {
         self.showSelectStart = true
         self.showFast = true
         self.combos = []
+        self.fastRate = .x2
         self.turboKeys = []
         self.singleKeys = []
     }
@@ -305,6 +333,7 @@ struct PadLayout: Codable {
         self.combos = (try? container.decodeIfPresent([ComboConfig].self, forKey: .combos)) ?? fallback.combos
         self.turboKeys = (try? container.decodeIfPresent([String].self, forKey: .turboKeys)) ?? fallback.turboKeys
         self.singleKeys = (try? container.decodeIfPresent([String].self, forKey: .singleKeys)) ?? fallback.singleKeys
+        self.fastRate = (try? container.decodeIfPresent(FastRate.self, forKey: .fastRate)) ?? fallback.fastRate
     }
 
     /// 这个键现在是不是连发。
@@ -338,6 +367,7 @@ struct PadLayout: Codable {
         placements = [:]
         turboKeys = []
         singleKeys = []
+        fastRate = .x2
         globalScale = 1.0
         opacity = 0.85
         showTurbo = true

@@ -126,7 +126,7 @@ struct GameLibraryView: View {
     @State private var selectedGame: LocalGame?
     @State private var errorMessage: String?
 
-    private let columns = [GridItem(.adaptive(minimum: 180), spacing: 16)]
+    private let columns = [GridItem(.adaptive(minimum: 140), spacing: 12)]
 
     var body: some View {
         NavigationStack {
@@ -176,24 +176,29 @@ struct GameLibraryView: View {
                         .padding()
                     } else {
                         ScrollView {
-                            LazyVGrid(columns: columns, spacing: 16) {
+                            LazyVGrid(columns: columns, spacing: 12) {
                                 ForEach(library.games) { game in
                                     Button { selectedGame = game } label: {
-                                        VStack(alignment: .leading, spacing: 10) {
+                                        VStack(alignment: .leading, spacing: 6) {
                                             ZStack {
-                                                RoundedRectangle(cornerRadius: 16)
+                                                RoundedRectangle(cornerRadius: 12)
                                                     .fill(LinearGradient(colors: [.indigo.opacity(0.8), .purple.opacity(0.65)],
                                                                          startPoint: .topLeading, endPoint: .bottomTrailing))
                                                 Image(systemName: "gamecontroller.fill")
-                                                    .font(.system(size: 42))
+                                                    .font(.system(size: 26))
                                                     .foregroundStyle(.white.opacity(0.9))
                                             }
-                                            .frame(height: 110)
-                                            Text(game.title).font(.headline).lineLimit(1)
-                                            Text(game.fileName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                            .frame(height: 68)
+                                            Text(game.title)
+                                                .font(.subheadline.weight(.semibold))
+                                                .lineLimit(1)
+                                            Text(game.fileName)
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
                                         }
-                                        .padding(12)
-                                        .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 18))
+                                        .padding(9)
+                                        .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14))
                                     }
                                     .buttonStyle(.plain)
                                     .contextMenu {
@@ -206,7 +211,7 @@ struct GameLibraryView: View {
                         }
                     }
                 }
-                .padding(24)
+                .padding(18)
             }
             .toolbar(.hidden, for: .navigationBar)
             .onAppear { library.refresh() }

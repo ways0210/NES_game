@@ -108,6 +108,11 @@ struct GlobalSettingsView: View {
                             Text(style.title).tag(style)
                         }
                     }
+                    Picker("快进倍速", selection: binding(\.layout.fastRate)) {
+                        ForEach(FastRate.allCases) { rate in
+                            Text(rate.title).tag(rate)
+                        }
+                    }
                     Picker("连发速度", selection: binding(\.layout.turboRate)) {
                         ForEach(TurboRate.allCases) { rate in
                             Text(rate.title).tag(rate)

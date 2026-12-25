@@ -551,6 +551,7 @@ struct LayoutPanelView: View {
     @State private var dragOrigin: PadPlacement?
     @State private var showCombos = false
     @State private var collapsed = false
+    @State private var comboDragOrigin: [UUID: CGPoint] = [:]
 
     private var layout: PadLayout {
         get { settings.layout }
@@ -700,14 +701,19 @@ struct LayoutPanelView: View {
             DragGesture(minimumDistance: 0)
                 .onChanged { value in
                     guard let index = settings.layout.combos.firstIndex(where: { $0.id == combo.id }) else { return }
-                    let baseX = combo.x
-                    let baseY = combo.y
+                    // 按下时只记一次起点，后面都用“起点 + 位移”，否则每帧叠加会飘着跑。
+                    let origin = comboDragOrigin[combo.id] ?? CGPoint(x: combo.x, y: combo.y)
+                    if comboDragOrigin[combo.id] == nil {
+                        comboDragOrigin[combo.id] = origin
+                    }
                     var updated = settings.layout.combos[index]
-                    updated.x = min(max(baseX + value.translation.width / canvas.width, 0.02), 0.98)
-                    updated.y = min(max(baseY + value.translation.height / canvas.height, 0.02), 0.98)
+                    updated.x = min(max(origin.x + value.translation.width / canvas.width, 0.02), 0.98)
+                    updated.y = min(max(origin.y + value.translation.height / canvas.height, 0.02), 0.98)
                     settings.layout.combos[index] = updated
+                    selected = nil
                 }
                 .onEnded { _ in
+                    comboDragOrigin[combo.id] = nil
                     onChange()
                 }
         )
@@ -828,6 +834,7 @@ struct LayoutPanelView: View {
                             onChange()
                         }
                         menuChip
+                        fastRateChip
                     }
                 }
             }
@@ -837,6 +844,24 @@ struct LayoutPanelView: View {
         .padding(.horizontal, 16)
         .padding(.top, 8)
         .onDisappear { onChange() }
+    }
+
+    private var fastRateChip: some View {
+        Menu {
+            ForEach(FastRate.allCases) { rate in
+                Button(rate.title) {
+                    settings.layout.fastRate = rate
+                    onChange()
+                }
+            }
+        } label: {
+            Text("快进：\(layout.fastRate.title)")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(.white.opacity(0.14), in: Capsule())
+        }
     }
 
     private var menuChip: some View {
