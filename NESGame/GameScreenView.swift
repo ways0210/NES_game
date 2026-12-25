@@ -150,6 +150,7 @@ actor NESGameRunner {
     private var loopTask: Task<Void, Never>?
     private var romBytes: [UInt8] = []
     private var inputLog: [UInt8] = []
+    private var completedFrames: UInt64 = 0
     private var pendingButtons: UInt8 = 0
     private var isPaused = false
     private var isFastForward = false
@@ -170,6 +171,7 @@ actor NESGameRunner {
         emulator.cpu.memoryManager.setGameGenieCodes(gameGenieCodes)
         emulator.configureAudio(sampleRate: audio.sampleRate)
         inputLog.removeAll(keepingCapacity: true)
+        completedFrames = 0
         pendingButtons = 0
         isPaused = false
         isFastForward = false
@@ -195,6 +197,11 @@ actor NESGameRunner {
     func setGameGenieCodes(_ codes: [GameGenieCode]) {
         gameGenieCodes = codes
         emulator.cpu.memoryManager.setGameGenieCodes(codes)
+    }
+
+    /// 返回灰屏诊断需要的内核运行进度，不暴露 ROM 内容。
+    func diagnosticSnapshot() -> String {
+        "CPU累计周期：\\(emulator.cpu.clockCycleCount)；模拟器已完成帧数：\\(completedFrames)"
     }
 
     /// 读出内部 RAM（2KB），给内存搜索用。
@@ -237,6 +244,7 @@ actor NESGameRunner {
             applyRAMCheats()
             emulator.setInputs(playerOne: NES.Controller.Button(rawValue: raw))
             _ = try emulator.stepFrame()
+            completedFrames &+= 1
             _ = emulator.apu.takeAudioSamples()
             inputLog.append(raw)
             index += 1
@@ -601,6 +609,7 @@ final class GameRuntime: ObservableObject {
                 if !Task.isCancelled {
                     self.errorMessage = error.localizedDescription
                     NESDiagnosticLog.append("启动或运行失败", game: self.game.title, fileName: self.game.fileName, bytes: self.romBytes, error: error.localizedDescription)
+                    NESDiagnosticLog.endSession()
                 }
             }
         }
@@ -651,6 +660,7 @@ final class GameRuntime: ObservableObject {
                 if !Task.isCancelled {
                     self.errorMessage = error.localizedDescription
                     NESDiagnosticLog.append("读档后恢复运行失败", game: self.game.title, fileName: self.game.fileName, bytes: self.romBytes, error: error.localizedDescription)
+                    NESDiagnosticLog.endSession()
                 }
             }
         }
@@ -977,7 +987,8 @@ final class GameRuntime: ObservableObject {
     /// startup frame or a normal static title screen as a failure.
     private func consumeFrame(_ frame: NES.PPU.Frame) {
         var sampledColors = Set<UInt32>()
-        for index in stride(from: 0, to: frame.data.count, by: 16) {
+        // 更密集地采样，避免原先每16个像素取1个导致漏掉小面积画面内容。
+        for index in stride(from: 0, to: frame.data.count, by: 4) {
             sampledColors.insert(frame.data[index])
             if sampledColors.count > 2 { break }
         }
@@ -991,7 +1002,16 @@ final class GameRuntime: ObservableObject {
         if consecutiveBlankFrames >= 180 && !blankFrameWarningShown {
             blankFrameWarningShown = true
             statusMessage = "检测到画面连续约 3 秒几乎只有单一颜色，可能存在 Mapper、PPU 或启动兼容问题；这不代表 ROM 文件已损坏。"
-            NESDiagnosticLog.append("疑似灰屏：连续180帧采样画面仅有不超过2种颜色", game: game.title, fileName: game.fileName, bytes: romBytes)
+            Task { [weak self] in
+                guard let self else { return }
+                let runtime = await self.runner.diagnosticSnapshot()
+                NESDiagnosticLog.append(
+                    "疑似灰屏：连续180帧采样画面仅有不超过2种颜色；\\(runtime)",
+                    game: self.game.title,
+                    fileName: self.game.fileName,
+                    bytes: self.romBytes
+                )
+            }
         }
 
         self.frame = Self.makeImage(frame)
