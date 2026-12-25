@@ -303,7 +303,7 @@ struct GameCenterView: View {
                     if store.isLoading && store.games.isEmpty {
                         ProgressView("正在读取网站目录…").frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else if let error = store.errorMessage, store.games.isEmpty {
-                        ContentUnavailableView(Text(error), systemImage: "wifi.exclamationmark", description: Text("请检查网络后重试。"))
+                        ContentUnavailableView(error, systemImage: "wifi.exclamationmark", description: Text("请检查网络后重试。"))
                         Button("重新加载") { Task { await store.loadFirstPage() } }.frame(maxWidth: .infinity)
                     } else if !searchText.isEmpty {
                         if matchingGames.isEmpty {
