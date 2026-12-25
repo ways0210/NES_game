@@ -368,6 +368,7 @@ final class GameRuntime: ObservableObject {
     @Published var isPaused = false
     @Published var isFastForward = false
     @Published var cheats: [CheatEntry] = []
+    @Published private(set) var recognizedGameGenieVersion: String?
     @Published var autoSaveAvailable = false
     @Published var soundEnabled = true
 
@@ -744,10 +745,12 @@ final class GameRuntime: ObservableObject {
         let saved = CheatStore.shared.cheats(for: game.storedName)
         guard let cartridge = try? NES.Cartridge(bytes: romBytes),
               let match = GameGenieCatalog.games(matching: cartridge.romIdentity).first else {
+            recognizedGameGenieVersion = nil
             cheats = saved
             return
         }
 
+        recognizedGameGenieVersion = "\(match.title) · \(match.region)"
         let existingCodes = Set(saved
             .filter { $0.kind == .gameGenie }
             .map { $0.code.uppercased().filter { !$0.isWhitespace && $0 != "-" } })
