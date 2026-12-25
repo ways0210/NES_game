@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Compression)
+import Compression
+#endif
 
 // MARK: - 画面显示模式
 
@@ -1026,4 +1029,156 @@ final class SaveStateStore {
     var hasAutoSave: Bool {
         false
     }
+}
+
+// MARK: - ZIP 读取（导入压缩包用）
+
+/// 极简 ZIP 解析：只做「从一个 zip 里把 .nes 取出来」这一件事。
+/// 支持普通压缩（deflate）和仅存储（stored），Zip64 / 加密包会明确报错。
+enum ZipReader {
+    struct Entry {
+        let name: String
+        let data: Data
+    }
+
+    enum ZipError: LocalizedError {
+        case notZip
+        case unsupported
+        case corrupt
+
+        var errorDescription: String? {
+            switch self {
+            case .notZip: return "这不是有效的 ZIP 压缩包"
+            case .unsupported: return "这个压缩包用了暂不支持的方式（加密或 Zip64）"
+            case .corrupt: return "压缩包里的数据读不出来，可能已经损坏"
+            }
+        }
+    }
+
+    /// 取出压缩包里所有 .nes 文件。
+    static func nesFiles(in data: Data) throws -> [Entry] {
+        try entries(in: data).filter { $0.name.lowercased().hasSuffix(".nes") }
+    }
+
+    static func entries(in data: Data) throws -> [Entry] {
+        let bytes = [UInt8](data)
+        guard bytes.count > 22 else { throw ZipError.notZip }
+
+        // 从尾部往前找 EOCD（0x06054b50），最多找 66KB
+        var eocd = -1
+        let lowerBound = max(0, bytes.count - 66_000)
+        var scan = bytes.count - 22
+        while scan >= lowerBound {
+            if bytes[scan] == 0x50, bytes[scan + 1] == 0x4B,
+               bytes[scan + 2] == 0x05, bytes[scan + 3] == 0x06 {
+                eocd = scan
+                break
+            }
+            scan -= 1
+        }
+        guard eocd >= 0 else { throw ZipError.notZip }
+
+        let total = Int(u16(bytes, eocd + 10))
+        let directoryOffset = Int(u32(bytes, eocd + 16))
+        guard directoryOffset > 0, directoryOffset < bytes.count else { throw ZipError.corrupt }
+
+        var result: [Entry] = []
+        var cursor = directoryOffset
+
+        for _ in 0..<total {
+            guard cursor + 46 <= bytes.count, u32(bytes, cursor) == 0x0201_4B50 else {
+                throw ZipError.corrupt
+            }
+            let method = u16(bytes, cursor + 10)
+            let compressedSize = Int(u32(bytes, cursor + 20))
+            let uncompressedSize = Int(u32(bytes, cursor + 24))
+            let nameLength = Int(u16(bytes, cursor + 28))
+            let extraLength = Int(u16(bytes, cursor + 30))
+            let commentLength = Int(u16(bytes, cursor + 32))
+            let localOffset = Int(u32(bytes, cursor + 42))
+
+            guard cursor + 46 + nameLength <= bytes.count else { throw ZipError.corrupt }
+            let nameData = Data(bytes[(cursor + 46)..<(cursor + 46 + nameLength)])
+            let name = decodeName(nameData)
+            cursor += 46 + nameLength + extraLength + commentLength
+
+            // 目录项和 macOS 的元数据跳过
+            if name.hasSuffix("/") || name.contains("__MACOSX") { continue }
+
+            guard localOffset + 30 <= bytes.count,
+                  u32(bytes, localOffset) == 0x0403_4B50 else { throw ZipError.corrupt }
+            let localNameLength = Int(u16(bytes, localOffset + 26))
+            let localExtraLength = Int(u16(bytes, localOffset + 28))
+            let dataStart = localOffset + 30 + localNameLength + localExtraLength
+            guard dataStart + compressedSize <= bytes.count else { throw ZipError.corrupt }
+            let payload = Data(bytes[dataStart..<(dataStart + compressedSize)])
+
+            switch method {
+            case 0:
+                result.append(Entry(name: name, data: payload))
+            case 8:
+                #if canImport(Compression)
+                result.append(Entry(name: name, data: try inflate(payload, expected: uncompressedSize)))
+                #else
+                throw ZipError.unsupported
+                #endif
+            default:
+                throw ZipError.unsupported
+            }
+        }
+        return result
+    }
+
+    /// 文件名编码：先按 UTF-8，再按 GBK（Windows 压的中文包常是 GBK）。
+    private static func decodeName(_ data: Data) -> String {
+        if let text = String(data: data, encoding: .utf8) { return text }
+        #if os(iOS)
+        let gbk = CFStringConvertEncodingToNSStringEncoding(
+            CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)
+        )
+        if let text = String(data: data, encoding: String.Encoding(rawValue: gbk)) { return text }
+        #endif
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    private static func u16(_ bytes: [UInt8], _ offset: Int) -> UInt16 {
+        UInt16(bytes[offset]) | (UInt16(bytes[offset + 1]) << 8)
+    }
+
+    private static func u32(_ bytes: [UInt8], _ offset: Int) -> UInt32 {
+        UInt32(bytes[offset])
+            | (UInt32(bytes[offset + 1]) << 8)
+            | (UInt32(bytes[offset + 2]) << 16)
+            | (UInt32(bytes[offset + 3]) << 24)
+    }
+
+    #if canImport(Compression)
+    /// raw deflate 解压；解不出来就加大缓冲区再试几次。
+    private static func inflate(_ payload: Data, expected: Int) throws -> Data {
+        guard !payload.isEmpty else { return Data() }
+        var capacity = max(expected, max(64, payload.count * 4))
+        while capacity <= 256 * 1024 * 1024 {
+            var output = Data(count: capacity)
+            let written = output.withUnsafeMutableBytes { destination -> Int in
+                payload.withUnsafeBytes { source -> Int in
+                    guard let destinationBase = destination.bindMemory(to: UInt8.self).baseAddress,
+                          let sourceBase = source.bindMemory(to: UInt8.self).baseAddress else {
+                        return 0
+                    }
+                    return compression_decode_buffer(
+                        destinationBase, destination.count,
+                        sourceBase, source.count,
+                        nil, COMPRESSION_ZLIB
+                    )
+                }
+            }
+            if written > 0 {
+                output.removeSubrange(written..<output.count)
+                return output
+            }
+            capacity *= 4
+        }
+        throw ZipError.corrupt
+    }
+    #endif
 }

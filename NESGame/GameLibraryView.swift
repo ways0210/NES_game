@@ -35,23 +35,56 @@ final class GameLibrary: ObservableObject {
         return base.appendingPathComponent("nes-library.json")
     }
 
-    func importROM(from source: URL) throws {
+    /// 导入一个文件：.nes 直接收，.zip 解压后把里面的 .nes 全部收进来。
+    /// - Returns: 实际导入的游戏数量。
+    @discardableResult
+    func importFile(from source: URL) throws -> Int {
         let accessed = source.startAccessingSecurityScopedResource()
         defer { if accessed { source.stopAccessingSecurityScopedResource() } }
 
-        guard source.pathExtension.lowercased() == "nes" else {
+        switch source.pathExtension.lowercased() {
+        case "nes":
+            let data = try Data(contentsOf: source)
+            try importROMData(
+                data,
+                originalName: source.lastPathComponent,
+                title: source.deletingPathExtension().lastPathComponent
+            )
+            return 1
+
+        case "zip":
+            let data = try Data(contentsOf: source)
+            let entries = try ZipReader.nesFiles(in: data)
+            guard !entries.isEmpty else { throw ImportError.emptyArchive }
+            var imported = 0
+            for entry in entries {
+                let fileName = (entry.name as NSString).lastPathComponent
+                let title = (fileName as NSString).deletingPathExtension
+                do {
+                    try importROMData(entry.data, originalName: fileName, title: title)
+                    imported += 1
+                } catch {
+                    continue
+                }
+            }
+            guard imported > 0 else { throw ImportError.invalidROM }
+            return imported
+
+        default:
             throw ImportError.unsupportedFile
         }
-        let data = try Data(contentsOf: source)
+    }
+
+    /// 校验 iNES 头后落盘。
+    func importROMData(_ data: Data, originalName: String, title: String) throws {
         guard data.count >= 16, data.prefix(4) == Data([0x4E, 0x45, 0x53, 0x1A]) else {
             throw ImportError.invalidROM
         }
-
         let safeName = UUID().uuidString + ".nes"
         try data.write(to: gamesURL.appendingPathComponent(safeName), options: .atomic)
         let game = LocalGame(
-            title: source.deletingPathExtension().lastPathComponent,
-            fileName: source.lastPathComponent,
+            title: title.isEmpty ? "未命名游戏" : title,
+            fileName: originalName,
             storedName: safeName
         )
         games.insert(game, at: 0)
@@ -109,11 +142,12 @@ final class GameLibrary: ObservableObject {
     }
 
     enum ImportError: LocalizedError {
-        case unsupportedFile, invalidROM
+        case unsupportedFile, invalidROM, emptyArchive
         var errorDescription: String? {
             switch self {
-            case .unsupportedFile: return "目前初版只支持 .nes 文件，ZIP 导入会在下一阶段加入。"
+            case .unsupportedFile: return "只支持 .nes 文件和 .zip 压缩包。"
             case .invalidROM: return "文件不是有效的 iNES ROM，或文件已损坏。"
+            case .emptyArchive: return "这个压缩包里没有找到 .nes 游戏。"
             }
         }
     }
@@ -125,8 +159,17 @@ struct GameLibraryView: View {
     @State private var showingSettings = false
     @State private var selectedGame: LocalGame?
     @State private var errorMessage: String?
+    @State private var importToast: String?
 
     private let columns = [GridItem(.adaptive(minimum: 140), spacing: 12)]
+
+    private func showImportToast(_ text: String) {
+        withAnimation(.easeInOut(duration: 0.15)) { importToast = text }
+        Task {
+            try? await Task.sleep(nanoseconds: 2_200_000_000)
+            withAnimation(.easeInOut(duration: 0.2)) { importToast = nil }
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -215,18 +258,34 @@ struct GameLibraryView: View {
             }
             .toolbar(.hidden, for: .navigationBar)
             .onAppear { library.refresh() }
+            .overlay(alignment: .bottom) {
+                if let importToast {
+                    Text(importToast)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(.black.opacity(0.72), in: Capsule())
+                        .padding(.bottom, 26)
+                        .transition(.opacity)
+                }
+            }
             .sheet(isPresented: $showingSettings) {
                 GlobalSettingsView()
             }
             .sheet(isPresented: $showingImporter) {
                 NESDocumentPicker { urls in
                     var failures: [String] = []
+                    var imported = 0
                     for url in urls {
                         do {
-                            try library.importROM(from: url)
+                            imported += try library.importFile(from: url)
                         } catch {
                             failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
                         }
+                    }
+                    if imported > 0 {
+                        showImportToast("已导入 \(imported) 个游戏")
                     }
                     if !failures.isEmpty {
                         errorMessage = failures.joined(separator: "\n")
