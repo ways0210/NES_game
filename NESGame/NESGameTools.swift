@@ -766,49 +766,141 @@ enum GameGenie {
     }
 }
 
-/// 把金手指补丁写进 ROM。
+/// 将 Game Genie 的 CPU 地址替换规则映射到实际 PRG-ROM 银行。
+/// 这是离线预补丁实现：只修改 PRG-ROM，不触碰 iNES 头、Trainer、CHR-ROM。
+/// 对每种已知 Mapper 使用其真实 PRG 银行粒度；未知 Mapper 明确跳过。
 enum ROMPatcher {
+    struct PRGInfo {
+        var start: Int
+        var size: Int
+        var mapper: Int
+    }
+
     struct Result {
         var rom: [UInt8]
         var applied: Int
         var skipped: Int
     }
 
-    /// 读取 iNES 头信息，返回 PRG 数据起点与大小。
-    static func prgInfo(_ rom: [UInt8]) -> (start: Int, size: Int)? {
-        guard rom.count >= 16 else { return nil }
-        let hasTrainer = (rom[6] & 0x04) != 0
-        let start = 16 + (hasTrainer ? 512 : 0)
-        guard start < rom.count else { return nil }
+    /// 严格读取 iNES 1.0 / NES 2.0 的 PRG 区间与 Mapper 编号。
+    /// 不再把头部异常、ROM 截断或 NES 2.0 尺寸错误的文件猜成可补丁 ROM。
+    static func prgInfo(_ rom: [UInt8]) -> PRGInfo? {
+        guard rom.count >= 16,
+              rom[0] == 0x4E, rom[1] == 0x45,
+              rom[2] == 0x53, rom[3] == 0x1A else { return nil }
 
-        var size = Int(rom[4]) * 0x4000
-        let available = rom.count - start
-        if size <= 0 || size > available {
-            size = available
+        let flags6 = rom[6]
+        let flags7 = rom[7]
+        let hasTrainer = (flags6 & 0x04) != 0
+        let start = 16 + (hasTrainer ? 512 : 0)
+
+        let isNES2 = (flags7 & 0x0C) == 0x08
+        let size: Int
+        let mapper: Int
+
+        if isNES2 {
+            let msb = rom[9] & 0x0F
+            if msb == 0x0F {
+                let exponent = Int(rom[4] >> 2)
+                let multiplier = Int(rom[4] & 0x03) * 2 + 1
+                guard exponent < Int.bitWidth - 1 else { return nil }
+                let (decoded, overflow) = (1 << exponent).multipliedReportingOverflow(by: multiplier)
+                guard !overflow else { return nil }
+                size = decoded
+            } else {
+                let banks = (Int(msb) << 8) | Int(rom[4])
+                let (decoded, overflow) = banks.multipliedReportingOverflow(by: 0x4000)
+                guard !overflow else { return nil }
+                size = decoded
+            }
+            mapper = (Int(rom[8] & 0x0F) << 8)
+                | Int(flags7 & 0xF0)
+                | Int(flags6 >> 4)
+        } else {
+            size = Int(rom[4]) * 0x4000
+            // 与当前 SwiftNES 内核的 iNES 1.0 脏头处理保持一致。
+            if (flags7 & 0x0C) == 0,
+               rom[12] == 0, rom[13] == 0, rom[14] == 0, rom[15] == 0 {
+                mapper = Int(flags7 & 0xF0) | Int(flags6 >> 4)
+            } else {
+                mapper = Int(flags6 >> 4)
+            }
         }
-        return (start, size)
+
+        guard size > 0, start <= rom.count, size <= rom.count - start else { return nil }
+        return PRGInfo(start: start, size: size, mapper: mapper)
     }
 
-    /// Game Genie 是拦截 CPU 地址总线，所以同一个地址偏移在每一个 16KB bank 上都要生效。
+    /// 返回某个 CPU 地址在指定 Mapper 下可能对应的所有 PRG-ROM 偏移。
+    /// MMC1 同时考虑 16KB 与 32KB 模式；MMC3 使用 8KB 银行；
+    /// 不支持的 Mapper 不猜测其银行布局。
+    private static func candidateOffsets(address: UInt16, info: PRGInfo) -> [Int]? {
+        let cpuAddress = Int(address)
+        let bankSize: Int
+        switch info.mapper {
+        case 0, 2, 3:
+            bankSize = 0x4000
+        case 1:
+            var offsets: [Int] = []
+            let offset16 = cpuAddress & 0x3FFF
+            if info.size >= 0x4000 {
+                for base in stride(from: 0, to: info.size, by: 0x4000) {
+                    offsets.append(base + offset16)
+                }
+            }
+            let offset32 = cpuAddress & 0x7FFF
+            if info.size >= 0x8000 {
+                for base in stride(from: 0, to: info.size, by: 0x8000) {
+                    offsets.append(base + offset32)
+                }
+            }
+            return Array(Set(offsets)).sorted()
+        case 4:
+            bankSize = 0x2000
+        case 7:
+            bankSize = 0x8000
+        default:
+            return nil
+        }
+
+        let offsetInBank = cpuAddress % bankSize
+        return stride(from: 0, to: info.size, by: bankSize).map { $0 + offsetInBank }
+    }
+
+    /// Game Genie 码拦截 CPU 对 $8000-$FFFF 的读取。
+    /// 预补丁时必须覆盖该 Mapper 所有可能映射到该 CPU 地址的 PRG 银行，
+    /// 并且 8 位比较码只修改原始字节等于 compare 的位置。
     static func apply(_ patches: [CheatPatch], to rom: [UInt8]) -> Result {
-        guard !patches.isEmpty else { return Result(rom: rom, applied: 0, skipped: 0) }
-        guard let info = prgInfo(rom) else { return Result(rom: rom, applied: 0, skipped: patches.count) }
+        guard !patches.isEmpty else {
+            return Result(rom: rom, applied: 0, skipped: 0)
+        }
+        guard let info = prgInfo(rom) else {
+            return Result(rom: rom, applied: 0, skipped: patches.count)
+        }
 
         var output = rom
         var applied = 0
         var skipped = 0
-        let bankCount = max(1, info.size / 0x4000)
 
         for patch in patches {
-            let offsetInBank = Int(patch.address & 0x3FFF)
+            guard let offsets = candidateOffsets(address: patch.address, info: info) else {
+                skipped += 1
+                continue
+            }
+
             var hit = false
-            for bank in 0..<bankCount {
-                let index = info.start + bank * 0x4000 + offsetInBank
-                guard index < info.start + info.size, index < output.count else { continue }
-                if let compare = patch.compare, output[index] != compare { continue }
+            for offset in offsets where offset >= 0 && offset < info.size {
+                let index = info.start + offset
+                guard index >= info.start, index < info.start + info.size,
+                      index < output.count else { continue }
+
+                // 比较值必须对照 ROM 原始字节，而不是被前一条补丁改过的结果。
+                let original = rom[index]
+                if let compare = patch.compare, original != compare { continue }
                 output[index] = patch.value
                 hit = true
             }
+
             if hit {
                 applied += 1
             } else {
@@ -820,6 +912,21 @@ enum ROMPatcher {
     }
 }
 
+/// ROM 精确指纹。目录匹配必须使用完整文件 CRC32，不以游戏标题或文件名猜版本。
+enum ROMFingerprint {
+    static func crc32(_ bytes: [UInt8]) -> String {
+        var crc: UInt32 = 0xFFFF_FFFF
+        for byte in bytes {
+            crc ^= UInt32(byte)
+            for _ in 0..<8 {
+                let mask = (crc & 1) == 1 ? UInt32(0xEDB8_8320) : UInt32(0)
+                crc = (crc >> 1) ^ mask
+            }
+        }
+        return String(format: "%08X", crc ^ 0xFFFF_FFFF)
+    }
+}
+ 
 /// 每款游戏各自一份金手指列表，存成一个 JSON 文件。
 final class CheatStore {
     static let shared = CheatStore()
