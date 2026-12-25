@@ -426,7 +426,7 @@ final class GameRuntime: ObservableObject {
         }
 
         rebuildPatchedROM()
-        cheats = CheatStore.shared.cheats(for: game.storedName)
+        loadCheatsAndRecognizedCatalog()
         pushRAMCheats()
         autoSaveAvailable = SaveStateStore.shared.info(key: game.storedName, slot: SaveStateStore.autoSlot).occupied
 
@@ -738,6 +738,36 @@ final class GameRuntime: ObservableObject {
     }
 
     // MARK: 金手指
+
+    /// 只按 ROM 内容校验匹配预设码；文件名相似或游戏名相同都不会触发匹配。
+    private func loadCheatsAndRecognizedCatalog() {
+        let saved = CheatStore.shared.cheats(for: game.storedName)
+        guard let cartridge = try? NES.Cartridge(bytes: romBytes),
+              let match = GameGenieCatalog.games(matching: cartridge.romIdentity).first else {
+            cheats = saved
+            return
+        }
+
+        let existingCodes = Set(saved
+            .filter { $0.kind == .gameGenie }
+            .map { $0.code.uppercased().filter { !$0.isWhitespace && $0 != "-" } })
+
+        let recommended = match.cheats.compactMap { item -> CheatEntry? in
+            let normalized = item.code.uppercased()
+            guard !existingCodes.contains(normalized) else { return nil }
+            return CheatEntry(
+                name: item.title,
+                kind: .gameGenie,
+                code: item.code,
+                enabled: false
+            )
+        }
+
+        cheats = saved + recommended
+        if !recommended.isEmpty {
+            CheatStore.shared.setCheats(cheats, for: game.storedName)
+        }
+    }
 
     func reloadCheats() {
         cheats = CheatStore.shared.cheats(for: game.storedName)
