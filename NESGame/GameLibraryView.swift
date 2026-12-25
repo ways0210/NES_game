@@ -313,6 +313,7 @@ private enum GameCoverStore {
 
 private struct GameCoverView: View {
     let keyword: String
+    let coverHeight: CGFloat
     @State private var cover: UIImage?
     @State private var isLoading = false
 
@@ -347,7 +348,7 @@ private struct GameCoverView: View {
             .frame(width: geometry.size.width, height: geometry.size.height)
             .clipShape(RoundedRectangle(cornerRadius: 12))
         }
-        .frame(height: 150)
+        .frame(height: coverHeight)
         .frame(maxWidth: .infinity)
         .task(id: keyword) {
             guard !keyword.isEmpty else { return }
@@ -369,7 +370,19 @@ struct GameLibraryView: View {
     @State private var sortOrder: GameSortOrder = .newest
     @State private var renamingGame: LocalGame?
 
-    private let columns = [GridItem(.adaptive(minimum: 140), spacing: 12)]
+    @AppStorage("nes.gameLibrary.columns") private var columnCount = 2
+
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(minimum: 0), spacing: 10), count: columnCount)
+    }
+
+    private var coverHeight: CGFloat {
+        switch columnCount {
+        case 1: return 176
+        case 4: return 104
+        default: return 138
+        }
+    }
 
     /// 按名字或文件名过滤。
     private var filteredGames: [LocalGame] {
@@ -421,6 +434,12 @@ struct GameLibraryView: View {
                                 ForEach(GameSortOrder.allCases) { order in
                                     Text(order.title).tag(order)
                                 }
+                            }
+                            Divider()
+                            Picker("每行游戏数量", selection: $columnCount) {
+                                Text("一列 · 大卡片").tag(1)
+                                Text("两列 · 标准").tag(2)
+                                Text("四列 · 紧凑").tag(4)
                             }
                         } label: {
                             Image(systemName: "arrow.up.arrow.down")
@@ -503,7 +522,7 @@ struct GameLibraryView: View {
                                 ForEach(filteredGames) { game in
                                     Button { selectedGame = game } label: {
                                         VStack(alignment: .leading, spacing: 6) {
-                                            GameCoverView(keyword: GameCoverMatcher.keyword(for: game))
+                                            GameCoverView(keyword: GameCoverMatcher.keyword(for: game), coverHeight: coverHeight)
                                             Text(game.title)
                                                 .font(.subheadline.weight(.semibold))
                                                 .lineLimit(1)
