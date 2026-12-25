@@ -8,6 +8,9 @@ struct LocalGame: Identifiable, Codable, Hashable {
     var fileName: String
     var storedName: String
     var importedAt: Date? = Date()
+    // Optional fields keep older library indexes backward-compatible.
+    var isFavorite: Bool?
+    var lastPlayedAt: Date?
 }
 
 enum GameSortOrder: String, CaseIterable, Identifiable {
@@ -35,6 +38,18 @@ final class GameLibrary: ObservableObject {
     }
 
     func refresh() { loadIndex() }
+
+    func toggleFavorite(_ game: LocalGame) {
+        guard let index = games.firstIndex(where: { $0.id == game.id }) else { return }
+        games[index].isFavorite = !(games[index].isFavorite ?? false)
+        saveIndex()
+    }
+
+    func markPlayed(_ game: LocalGame) {
+        guard let index = games.firstIndex(where: { $0.id == game.id }) else { return }
+        games[index].lastPlayedAt = Date()
+        saveIndex()
+    }
 
     // ROM 文件放 Documents，开启文件共享后可在「文件 App → 我的 iPhone」中访问。
     private var gamesURL: URL {
@@ -468,6 +483,8 @@ struct GameLibraryView: View {
     @State private var showingDeleteAllConfirmation = false
     @State private var selectedCategory = "全部"
     @State private var groupRefreshToken = 0
+    @State private var directorySelection = "全部"
+    @State private var showingGameCenter = false
 
     @AppStorage("nes.gameLibrary.columns") private var columnCount = 2
     @AppStorage("nes.category.mode") private var categoryMode = "automatic"
@@ -487,7 +504,17 @@ struct GameLibraryView: View {
     /// 按名字或文件名过滤。
     private var filteredGames: [LocalGame] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let ordered = library.games.sorted { lhs, rhs in
+        let directoryGames = library.games.filter { game in
+            switch directorySelection {
+            case "收藏": return game.isFavorite == true
+            case "最近游玩": return game.lastPlayedAt != nil
+            default: return true
+            }
+        }
+        let ordered = directoryGames.sorted { lhs, rhs in
+            if directorySelection == "最近游玩" {
+                return (lhs.lastPlayedAt ?? .distantPast) > (rhs.lastPlayedAt ?? .distantPast)
+            }
             switch sortOrder {
             case .newest:
                 return (lhs.importedAt ?? .distantPast) > (rhs.importedAt ?? .distantPast)
@@ -545,6 +572,12 @@ struct GameLibraryView: View {
         .buttonStyle(.plain)
     }
 
+    private func selectDirectory(_ directory: String) {
+        directorySelection = directory
+        selectedCategory = "全部"
+        searchText = ""
+    }
+
     private func showImportToast(_ text: String) {
         withAnimation(.easeInOut(duration: 0.15)) { importToast = text }
         Task {
@@ -564,10 +597,8 @@ struct GameLibraryView: View {
 
                 VStack(alignment: .leading, spacing: 20) {
                     HStack(alignment: .center) {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text("NES GAME").font(.system(size: 30, weight: .black, design: .rounded))
-                            Text("离线红白机游戏厅").font(.subheadline).foregroundStyle(.secondary)
-                        }
+                        Text("NES·GAME")
+                            .font(.system(size: 30, weight: .black, design: .rounded))
                         Spacer()
                         Menu {
                             Picker("排序方式", selection: $sortOrder) {
@@ -613,6 +644,53 @@ struct GameLibraryView: View {
                         }
                     }
 
+                    HStack(spacing: 10) {
+                        Menu {
+                            Button { selectDirectory("全部") } label: {
+                                Label("全部（\(library.games.count)）", systemImage: "square.grid.2x2")
+                            }
+                            Button { selectDirectory("NES") } label: {
+                                Label("NES（\(library.games.count)）", systemImage: "gamecontroller")
+                            }
+                            Button { selectDirectory("收藏") } label: {
+                                Label("收藏（\(library.games.filter { $0.isFavorite == true }.count)）", systemImage: "star")
+                            }
+                            Button { selectDirectory("最近游玩") } label: {
+                                Label("最近游玩（\(library.games.filter { $0.lastPlayedAt != nil }.count)）", systemImage: "clock")
+                            }
+                            Divider()
+                            Button { showingGameCenter = true } label: {
+                                Label("在线游戏中心", systemImage: "globe")
+                            }
+                            Menu {
+                                Button { showingImporter = true } label: {
+                                    Label("导入游戏", systemImage: "plus")
+                                }
+                                Button { showingSettings = true } label: {
+                                    Label("分类与按键设置", systemImage: "gearshape")
+                                }
+                                if !library.games.isEmpty {
+                                    Button(role: .destructive) {
+                                        showingDeleteAllConfirmation = true
+                                    } label: {
+                                        Label("清空游戏库", systemImage: "trash")
+                                    }
+                                }
+                            } label: {
+                                Label("游戏管理", systemImage: "folder")
+                            }
+                        } label: {
+                            Label(directorySelection == "全部" ? "目录" : directorySelection,
+                                  systemImage: "line.3.horizontal")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 9)
+                                .background(.white.opacity(0.12), in: Capsule())
+                        }
+                        Spacer()
+                    }
+
                     if !library.games.isEmpty {
                         HStack(spacing: 8) {
                             Image(systemName: "magnifyingglass")
@@ -640,7 +718,7 @@ struct GameLibraryView: View {
                         .background(.white.opacity(0.08), in: Capsule())
                     }
 
-                    if !library.games.isEmpty {
+                    if !library.games.isEmpty && (directorySelection == "全部" || directorySelection == "NES") {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
                                 categoryChip("全部")
@@ -670,10 +748,10 @@ struct GameLibraryView: View {
                         .padding()
                     } else if filteredGames.isEmpty {
                         VStack(spacing: 10) {
-                            Image(systemName: "magnifyingglass")
+                            Image(systemName: directorySelection == "收藏" ? "star" : directorySelection == "最近游玩" ? "clock" : "magnifyingglass")
                                 .font(.system(size: 34))
                                 .foregroundStyle(.secondary)
-                            Text("没有找到「\(searchText)」")
+                            Text(directorySelection == "收藏" ? "还没有收藏游戏" : directorySelection == "最近游玩" ? "还没有游玩记录" : "没有找到「\(searchText)」")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
@@ -682,7 +760,10 @@ struct GameLibraryView: View {
                         ScrollView {
                             LazyVGrid(columns: columns, spacing: 12) {
                                 ForEach(filteredGames) { game in
-                                    Button { selectedGame = game } label: {
+                                    Button {
+                                        library.markPlayed(game)
+                                        selectedGame = game
+                                    } label: {
                                         VStack(alignment: .leading, spacing: 6) {
                                             GameCoverView(
                                                 keyword: GameCoverMatcher.keyword(for: game),
@@ -702,6 +783,12 @@ struct GameLibraryView: View {
                                     }
                                     .buttonStyle(.plain)
                                     .contextMenu {
+                                        Button {
+                                            library.toggleFavorite(game)
+                                        } label: {
+                                            Label(game.isFavorite == true ? "取消收藏" : "添加收藏",
+                                                  systemImage: game.isFavorite == true ? "star.slash" : "star")
+                                        }
                                         Button {
                                             renamingGame = game
                                         } label: {
@@ -754,6 +841,9 @@ struct GameLibraryView: View {
                 if !categoryItems.contains(selectedCategory) { selectedCategory = "全部" }
             }) {
                 GlobalSettingsView()
+            }
+            .sheet(isPresented: $showingGameCenter) {
+                GameCenterView()
             }
             .sheet(item: $renamingGame) { game in
                 RenameGameSheet(game: game) { newTitle in
