@@ -370,6 +370,7 @@ final class GameRuntime: ObservableObject {
     @Published var cheats: [CheatEntry] = []
     @Published private(set) var recognizedGameGenieVersion: String?
     @Published private(set) var romIdentitySummary: String?
+    @Published private(set) var gameGenieRecognitionStatus = "识别流程尚未执行"
     @Published var autoSaveAvailable = false
     @Published var soundEnabled = true
 
@@ -743,10 +744,12 @@ final class GameRuntime: ObservableObject {
 
     /// 只按 ROM 内容校验匹配预设码；文件名相似或游戏名相同都不会触发匹配。
     private func loadCheatsAndRecognizedCatalog() {
+        gameGenieRecognitionStatus = "识别流程已执行：正在解析 ROM"
         let saved = CheatStore.shared.cheats(for: game.storedName)
         guard let cartridge = try? NES.Cartridge(bytes: romBytes) else {
             recognizedGameGenieVersion = nil
             romIdentitySummary = nil
+            gameGenieRecognitionStatus = "识别流程已执行：ROM 解析失败"
             cheats = saved
             return
         }
@@ -755,15 +758,18 @@ final class GameRuntime: ObservableObject {
             romIdentitySummary = "数据 CRC32 \(String(format: "%08X", identity.crc32)) · 文件 CRC32 \(String(format: "%08X", identity.fileCRC32)) · Mapper \(identity.mapperNumber)"
         } else {
             romIdentitySummary = nil
+            gameGenieRecognitionStatus = "ROM 已解析，但没有可用的身份信息"
         }
 
         guard let match = GameGenieCatalog.games(matching: cartridge.romIdentity).first else {
             recognizedGameGenieVersion = nil
+            gameGenieRecognitionStatus = "识别完成：未匹配到预设版本"
             cheats = saved
             return
         }
 
         recognizedGameGenieVersion = "\(match.title) · \(match.region)"
+        gameGenieRecognitionStatus = "识别完成：已精确匹配"
         let existingCodes = Set(saved
             .filter { $0.kind == .gameGenie }
             .map { $0.code.uppercased().filter { !$0.isWhitespace && $0 != "-" } })
