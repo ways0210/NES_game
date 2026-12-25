@@ -474,7 +474,7 @@ struct CheatPanelView: View {
     }
 }
 
-/// 内置码库：先选游戏，只显示这个游戏的码，点一下就能加进来。
+/// 内存搜索：像八门神器那样，先搜数值，改变数值后再收窄，最后把地址锁住。
 /// 内存搜索：像八门神器那样，先搜数值，改变数值后再收窄，最后把地址锁住。
 struct RAMSearchSheet: View {
     @ObservedObject var runtime: GameRuntime
