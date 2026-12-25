@@ -1,4 +1,5 @@
 name: iOS Build
+
 on:
   push:
     branches: [main]
@@ -9,5 +10,29 @@ jobs:
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
-      - name: Build NESGame
-        run: xcodebuild -project NESGame.xcodeproj -scheme NESGame -sdk iphonesimulator -configuration Debug -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+
+      - name: Build for iPhone and iPad
+        run: |
+          xcodebuild \
+            -project NESGame.xcodeproj \
+            -scheme NESGame \
+            -sdk iphoneos \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/NESGame.app Payload/
+          zip -r NESGame-unsigned.ipa Payload
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: NESGame-unsigned-IPA
+          path: NESGame-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
