@@ -971,11 +971,13 @@ struct GameScreenView: View {
             }
         }
         .onAppear {
+            NESOrientation.set(.landscape)
             runtime.begin()
         }
         .onDisappear {
             runtime.saveOnExitIfNeeded()
             runtime.shutdown()
+            NESOrientation.set(.portrait)
         }
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .background {
