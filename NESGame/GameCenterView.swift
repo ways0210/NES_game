@@ -270,9 +270,8 @@ struct GameCenterView: View {
     @State private var selectedGame: RemoteNESGame?
     @State private var notice: String?
 
-    private var matchingCategories: [String] {
-        guard !searchText.isEmpty else { return GameCenterCategory.all }
-        return GameCenterCategory.all.filter { $0 == "全部" || $0.localizedCaseInsensitiveContains(searchText) }
+    private var matchingGames: [RemoteNESGame] {
+        store.games.filter { searchText.isEmpty || $0.title.localizedCaseInsensitiveContains(searchText) }
     }
 
     var body: some View {
@@ -306,9 +305,24 @@ struct GameCenterView: View {
                     } else if let error = store.errorMessage, store.games.isEmpty {
                         ContentUnavailableView(error, systemImage: "wifi.exclamationmark", description: Text("请检查网络后重试。"))
                         Button("重新加载") { Task { await store.loadFirstPage() } }.frame(maxWidth: .infinity)
+                    } else if !searchText.isEmpty {
+                        if matchingGames.isEmpty {
+                            ContentUnavailableView("没有找到匹配的游戏", systemImage: "magnifyingglass")
+                        } else {
+                            List(matchingGames) { game in
+                                NavigationLink(value: game) {
+                                    VStack(alignment: .leading, spacing: 5) {
+                                        Text(game.title).font(.headline)
+                                        Text("\(game.category) · \(game.sourceName)")
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                            .scrollContentBackground(.hidden)
+                        }
                     } else {
                         LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
-                            ForEach(matchingCategories, id: \.self) { category in
+                            ForEach(GameCenterCategory.all, id: \.self) { category in
                                 NavigationLink(value: category) {
                                     HStack(spacing: 10) {
                                         Image(systemName: category == "全部" ? "square.grid.2x2.fill" : "gamecontroller.fill")
@@ -341,6 +355,9 @@ struct GameCenterView: View {
             .navigationDestination(for: String.self) { category in
                 GameCenterListView(category: category, store: store)
             }
+            .navigationDestination(for: RemoteNESGame.self) { game in
+                GameCenterDetailView(game: game, store: store)
+            }
             .task { await store.loadIfNeeded() }
             .alert("游戏中心", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
                 Button("好", role: .cancel) { notice = nil }
@@ -355,6 +372,8 @@ private struct GameCenterListView: View {
     @ObservedObject var store: GameCenterStore
     @State private var searchText = ""
     @State private var selectedGame: RemoteNESGame?
+    @State private var downloadingGameID: String?
+    @State private var actionMessage: String?
 
     private var filtered: [RemoteNESGame] {
         store.games.filter { game in
@@ -383,6 +402,22 @@ private struct GameCenterListView: View {
                     } label: {
                         Label("查看详情", systemImage: "info.circle")
                     }
+                    Button {
+                        downloadingGameID = game.id
+                        Task {
+                            do {
+                                let detail = try await store.detail(for: game)
+                                let count = try await store.download(detail, library: GameLibrary.shared)
+                                actionMessage = "已下载并导入 \(count) 个游戏，ZIP 压缩包已自动删除。"
+                            } catch {
+                                actionMessage = "下载失败：\(error.localizedDescription)"
+                            }
+                            downloadingGameID = nil
+                        }
+                    } label: {
+                        Label("直接下载并导入", systemImage: "arrow.down.circle")
+                    }
+                    .disabled(downloadingGameID != nil)
                 }
             }
 
@@ -413,6 +448,9 @@ private struct GameCenterListView: View {
         .sheet(item: $selectedGame) { game in
             NavigationStack { GameCenterDetailView(game: game, store: store) }
         }
+        .alert("游戏中心", isPresented: Binding(get: { actionMessage != nil }, set: { if !$0 { actionMessage = nil } })) {
+            Button("好", role: .cancel) { actionMessage = nil }
+        } message: { Text(actionMessage ?? "") }
     }
 }
 
