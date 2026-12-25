@@ -355,6 +355,103 @@ enum NESGameError: LocalizedError {
     }
 }
 
+
+ // MARK: - 诊断日志
+
+/// 只保存诊断文字和 ROM 元数据，不复制或上传 ROM 内容。
+enum NESDiagnosticLog {
+    private static var logURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        return base.appendingPathComponent("nes-diagnostics.log")
+    }
+
+    private static var activeSessionURL: URL {
+        logURL.deletingLastPathComponent().appendingPathComponent("nes-active-session.txt")
+    }
+
+    static func beginSession(game: String, fileName: String, bytes: [UInt8]) {
+        if FileManager.default.fileExists(atPath: activeSessionURL.path) {
+            append("上次游戏会话未正常结束（可能是闪退、系统终止或强制关闭）", game: game, fileName: fileName, bytes: bytes)
+        }
+        let marker = "\(game) | \(fileName) | \(Date())"
+        try? marker.data(using: .utf8)?.write(to: activeSessionURL, options: .atomic)
+        append("开始游戏会话", game: game, fileName: fileName, bytes: bytes)
+    }
+
+    static func endSession() {
+        try? FileManager.default.removeItem(at: activeSessionURL)
+    }
+
+    static func append(_ event: String, game: String, fileName: String, bytes: [UInt8], error: String? = nil) {
+        let details = romDetails(bytes)
+        let errorText = error.map { " | 错误：\($0)" } ?? ""
+        let line = "\(ISO8601DateFormatter().string(from: Date())) | \(game) | \(fileName) | \(details) | \(event)\(errorText)\n"
+        var data = (try? Data(contentsOf: logURL)) ?? Data()
+        data.append(contentsOf: line.utf8)
+        if data.count > 96 * 1024 {
+            data = Data(data.suffix(96 * 1024))
+        }
+        try? data.write(to: logURL, options: .atomic)
+    }
+
+    static func report(game: String, fileName: String, bytes: [UInt8]) -> String {
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "未知"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "未知"
+        let os = "设备：\(UIDevice.current.model) · iOS \(UIDevice.current.systemVersion)"
+        let app = "App：\(version) (\(build))"
+        let session = FileManager.default.fileExists(atPath: activeSessionURL.path)
+            ? "会话状态：运行中（若下次启动时仍存在此标记，说明上次未正常结束）"
+            : "会话状态：无未结束标记"
+        let history = (try? String(contentsOf: logURL, encoding: .utf8)) ?? "暂无诊断事件"
+        return """
+        NES GAME 诊断报告
+        游戏：\(game)
+        文件：\(fileName)
+        \(app)
+        \(os)
+        \(session)
+        ROM：\(romDetails(bytes))
+
+        最近事件：
+        \(history)
+
+        说明：报告只包含设备/App信息、ROM头信息、文件大小、CRC32和运行错误，不包含ROM文件内容。
+        """
+    }
+
+    private static func romDetails(_ bytes: [UInt8]) -> String {
+        guard bytes.count >= 16 else {
+            return "文件长度：\(bytes.count) bytes；ROM头：不足16字节"
+        }
+        guard Array(bytes[0..<4]) == [0x4E, 0x45, 0x53, 0x1A] else {
+            return "文件长度：\(bytes.count) bytes；ROM头：NES魔数不匹配"
+        }
+
+        let flags6 = bytes[6]
+        let flags7 = bytes[7]
+        let nes2 = (flags7 & 0x0C) == 0x08
+        let trainer = (flags6 & 0x04) != 0
+        let mapperLow = UInt16(flags6 >> 4) | UInt16(flags7 & 0xF0)
+        let mapper = mapperLow | (nes2 ? UInt16(bytes[8] & 0x0F) << 8 : 0)
+        let submapper = nes2 ? (bytes[8] >> 4) : 0
+        let prgHigh = nes2 ? (bytes[9] & 0x0F) : 0
+        let chrHigh = nes2 ? (bytes[9] >> 4) : 0
+        let prgExponent = nes2 && prgHigh == 0x0F
+        let chrExponent = nes2 && chrHigh == 0x0F
+        let prgUnits = UInt64(bytes[4]) | (UInt64(prgHigh) << 8)
+        let chrUnits = UInt64(bytes[5]) | (UInt64(chrHigh) << 8)
+        let prgText = prgExponent ? "NES2指数编码" : "\(prgUnits * 16) KB"
+        let chrText = chrExponent ? "NES2指数编码" : "\(chrUnits * 8) KB"
+        let expected = prgExponent || chrExponent
+            ? nil
+            : 16 + (trainer ? 512 : 0) + Int(prgUnits * 16_384) + Int(chrUnits * 8_192)
+        let lengthCheck = expected.map { bytes.count < $0 ? "疑似截断（理论至少\($0) bytes）" : (bytes.count > $0 ? "含额外尾随数据（理论\($0) bytes）" : "长度与头信息吻合") } ?? "NES2指数编码，需按指数规则核算长度"
+        let crc = ROMFingerprint.crc32(bytes)
+        return "格式：\(nes2 ? "NES 2.0" : "iNES")；Mapper：\(mapper)\(nes2 ? " / Submapper：\(submapper)" : "")；Trainer：\(trainer ? "有" : "无")；PRG：\(prgText)；CHR：\(chrText)；文件：\(bytes.count) bytes；\(lengthCheck)；CRC32：\(crc)"
+    }
+}
+
 // MARK: - 运行状态
 
 @MainActor
@@ -373,6 +470,10 @@ final class GameRuntime: ObservableObject {
     @Published private(set) var gameGenieRecognitionStatus = "识别流程尚未执行"
     @Published var autoSaveAvailable = false
     @Published var soundEnabled = true
+
+    var diagnosticReport: String {
+        NESDiagnosticLog.report(game: game.title, fileName: game.fileName, bytes: romBytes)
+    }
 
     let game: LocalGame
     let romURL: URL
@@ -420,12 +521,15 @@ final class GameRuntime: ObservableObject {
         guard romBytes.isEmpty else { return }
         guard let data = try? Data(contentsOf: romURL) else {
             errorMessage = "ROM 文件读不出来，可能被删掉了"
+            NESDiagnosticLog.append("读取ROM失败", game: game.title, fileName: game.fileName, bytes: [], error: errorMessage)
             isLoading = false
             return
         }
         romBytes = [UInt8](data)
+        NESDiagnosticLog.beginSession(game: game.title, fileName: game.fileName, bytes: romBytes)
         guard romBytes.count >= 16 else {
             errorMessage = "这不是有效的 NES 文件"
+            NESDiagnosticLog.append("ROM文件头校验失败", game: game.title, fileName: game.fileName, bytes: romBytes, error: errorMessage)
             isLoading = false
             return
         }
@@ -456,6 +560,7 @@ final class GameRuntime: ObservableObject {
     }
 
     func shutdown() {
+        NESDiagnosticLog.endSession()
         audio.stop()
         ticker?.cancel()
         ticker = nil
@@ -494,6 +599,8 @@ final class GameRuntime: ObservableObject {
                 self.isLoading = false
                 if !Task.isCancelled {
                     self.errorMessage = error.localizedDescription
+                    NESDiagnosticLog.append("读档后恢复运行失败", game: self.game.title, fileName: self.game.fileName, bytes: self.romBytes, error: error.localizedDescription)
+                    NESDiagnosticLog.append("启动或运行失败", game: self.game.title, fileName: self.game.fileName, bytes: self.romBytes, error: error.localizedDescription)
                 }
             }
         }
@@ -524,6 +631,7 @@ final class GameRuntime: ObservableObject {
                 self.isLoadingSave = false
                 self.isLoading = false
                 self.errorMessage = "读档失败：\(error.localizedDescription)"
+                NESDiagnosticLog.append("存档回放失败", game: self.game.title, fileName: self.game.fileName, bytes: self.romBytes, error: error.localizedDescription)
             }
         }
     }
@@ -882,6 +990,7 @@ final class GameRuntime: ObservableObject {
         if consecutiveBlankFrames >= 180 && !blankFrameWarningShown {
             blankFrameWarningShown = true
             statusMessage = "检测到画面连续约 3 秒几乎只有单一颜色，可能存在 Mapper、PPU 或启动兼容问题；这不代表 ROM 文件已损坏。"
+            NESDiagnosticLog.append("疑似灰屏：连续180帧采样画面仅有不超过2种颜色", game: game.title, fileName: game.fileName, bytes: romBytes)
         }
 
         self.frame = Self.makeImage(frame)
@@ -913,7 +1022,7 @@ final class GameRuntime: ObservableObject {
 // MARK: - 面板类型
 
 enum GamePanel: String, Identifiable {
-    case screen, cheats, layout, saves
+    case screen, cheats, layout, saves, diagnostics
 
     var id: String { rawValue }
 
@@ -923,6 +1032,7 @@ enum GamePanel: String, Identifiable {
         case .cheats: return "金手指"
         case .layout: return "摇杆与按键"
         case .saves: return "存档"
+        case .diagnostics: return "诊断报告"
         }
     }
 }
@@ -1125,6 +1235,8 @@ struct GameScreenView: View {
             LayoutPanelView(settings: $settings, runtime: runtime) { persistSettings() }
         case .saves:
             SaveSlotsPanelView(runtime: runtime)
+        case .diagnostics:
+            DiagnosticsPanelView(runtime: runtime)
         }
     }
 
@@ -1411,6 +1523,46 @@ struct PlayControls: View {
     }
 }
 
+
+ // MARK: - 诊断报告面板
+
+struct DiagnosticsPanelView: View {
+    @ObservedObject var runtime: GameRuntime
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("遇到闪退、报错或灰屏时，可以把这份报告分享出来，便于定位 ROM 解析、Mapper 或运行时问题。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    ShareLink(item: runtime.diagnosticReport) {
+                        Label("分享诊断报告", systemImage: "square.and.arrow.up")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+
+                    Text(runtime.diagnosticReport)
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .background(.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
+                }
+                .padding()
+            }
+            .navigationTitle("游戏诊断")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
 // MARK: - 具体手柄零件
 
 struct CircleButton: View {
@@ -1595,6 +1747,7 @@ struct ToolsBar: View {
                         runtime.toggleSound()
                     }
                     toolIcon("震动", icon: "iphone.radiowaves.left.and.right") { toggleHaptics() }
+                    toolIcon("诊断", icon: "waveform.path.ecg") { onPanel(.diagnostics) }
                     toolIcon("退出", icon: "power", action: onExit)
                 }
                 .padding(.top, 14)
