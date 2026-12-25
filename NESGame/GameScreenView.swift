@@ -156,6 +156,7 @@ actor NESGameRunner {
     private var fastRate: Double = 2
     /// 内存金手指：每帧往 CPU 内存里写一遍。
     private var ramWrites: [RAMCheat.Write] = []
+    private var gameGenieCodes: [GameGenieCode] = []
 
     init(audio: AudioOutput) {
         self.audio = audio
@@ -166,6 +167,7 @@ actor NESGameRunner {
         let cartridge = try NES.Cartridge(bytes: bytes)
         self.romBytes = bytes
         emulator.load(cartridge: cartridge)
+        emulator.cpu.memoryManager.setGameGenieCodes(gameGenieCodes)
         emulator.configureAudio(sampleRate: audio.sampleRate)
         inputLog.removeAll(keepingCapacity: true)
         pendingButtons = 0
@@ -188,6 +190,11 @@ actor NESGameRunner {
 
     func setRAMWrites(_ writes: [RAMCheat.Write]) {
         ramWrites = writes
+    }
+
+    func setGameGenieCodes(_ codes: [GameGenieCode]) {
+        gameGenieCodes = codes
+        emulator.cpu.memoryManager.setGameGenieCodes(codes)
     }
 
     /// 读出内部 RAM（2KB），给内存搜索用。
@@ -218,6 +225,7 @@ actor NESGameRunner {
         guard !romBytes.isEmpty else { return }
         let cartridge = try NES.Cartridge(bytes: romBytes)
         emulator.load(cartridge: cartridge)
+        emulator.cpu.memoryManager.setGameGenieCodes(gameGenieCodes)
         inputLog.removeAll(keepingCapacity: true)
         isPaused = false
 
@@ -454,12 +462,12 @@ final class GameRuntime: ObservableObject {
     }
 
     private func rebuildPatchedROM() {
-        let patches = CheatStore.shared.patches(for: game.storedName)
-        if patches.isEmpty {
-            patchedBytes = romBytes
-        } else {
-            patchedBytes = ROMPatcher.apply(patches, to: romBytes).rom
+        // Game Genie 必须在 CPU 读取 PRG-ROM 时拦截，不能再离线改写 ROM 文件。
+        patchedBytes = romBytes
+        let codes = CheatStore.shared.patches(for: game.storedName).map {
+            GameGenieCode(address: $0.address, replacement: $0.value, compare: $0.compare)
         }
+        Task { await runner.setGameGenieCodes(codes) }
     }
 
     private func startStreaming() {
