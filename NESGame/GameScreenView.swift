@@ -343,6 +343,7 @@ final class GameRuntime: ObservableObject {
 
     private var heldMask: UInt8 = 0
     private var turboMask: UInt8 = 0
+    private var comboTurboMask: UInt8 = 0
     private var comboMask: UInt8 = 0
     private var lastPushedMask: UInt8 = 0
     private var turboTick = 0
@@ -505,6 +506,7 @@ final class GameRuntime: ObservableObject {
         heldMask = 0
         turboMask = 0
         comboMask = 0
+        comboTurboMask = 0
         lastPushedMask = 0
         rebuildPatchedROM()
         startStreaming()
@@ -534,10 +536,15 @@ final class GameRuntime: ObservableObject {
         comboMask = mask
     }
 
+    func setComboTurboMask(_ mask: UInt8) {
+        comboTurboMask = mask
+    }
+
     func releaseAllKeys() {
         heldMask = 0
         turboMask = 0
         comboMask = 0
+        comboTurboMask = 0
         lastPushedMask = 0
         pushButtons()
     }
@@ -558,7 +565,7 @@ final class GameRuntime: ObservableObject {
                 let rate = SettingsStore.shared.settings.layout.turboRate.perSecond
                 let period = max(2, Int((60.0 / rate).rounded()))
                 let onPhase = counter % period < max(1, period / 2)
-                let turbo = onPhase ? self.turboMask : 0
+                let turbo = onPhase ? (self.turboMask | self.comboTurboMask) : 0
                 let mask = self.heldMask | turbo | self.comboMask
                 if mask != self.lastPushedMask {
                     self.lastPushedMask = mask
@@ -1132,15 +1139,32 @@ struct PlayControls: View {
         let placement = layout.placement(for: element)
         let diameter = 58.0 * placement.scale * layout.globalScale
         let key: PadKey = element == .turboA ? .a : .b
+        let isTurbo = layout.isTurbo(element)
+        let label = isTurbo ? "连发" : (key == .a ? "A" : "B")
+        let color: Color = isTurbo
+            ? Color(red: 0.90, green: 0.55, blue: 0.20)
+            : (key == .a ? Color(red: 0.85, green: 0.28, blue: 0.26) : Color(red: 0.20, green: 0.42, blue: 0.74))
 
         CircleButton(
-            label: "连发",
-            color: Color(red: 0.90, green: 0.55, blue: 0.20),
+            label: label,
+            color: color,
             opacity: layout.opacity * 0.85,
             diameter: diameter,
             fontSize: 12,
-            onPress: { runtime.pressTurbo(key) },
-            onRelease: { runtime.releaseTurbo(key) }
+            onPress: {
+                if isTurbo {
+                    runtime.pressTurbo(key)
+                } else {
+                    press(key)
+                }
+            },
+            onRelease: {
+                if isTurbo {
+                    runtime.releaseTurbo(key)
+                } else {
+                    release(key)
+                }
+            }
         )
         .position(x: size.width * placement.x, y: size.height * placement.y)
     }
@@ -1204,8 +1228,17 @@ struct PlayControls: View {
             opacity: layout.opacity,
             width: width,
             height: height,
-            onPress: { runtime.setComboMask(combo.mask) },
-            onRelease: { runtime.setComboMask(0) }
+            onPress: {
+                if combo.turbo {
+                    runtime.setComboTurboMask(combo.mask)
+                } else {
+                    runtime.setComboMask(combo.mask)
+                }
+            },
+            onRelease: {
+                runtime.setComboMask(0)
+                runtime.setComboTurboMask(0)
+            }
         )
         .position(x: size.width * combo.x, y: size.height * combo.y)
     }

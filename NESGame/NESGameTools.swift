@@ -141,8 +141,8 @@ enum PadElement: String, Codable, CaseIterable, Identifiable {
         case .dpad: return "方向键"
         case .a: return "A 键"
         case .b: return "B 键"
-        case .turboA: return "A 连发"
-        case .turboB: return "B 连发"
+        case .turboA: return "A 副键"
+        case .turboB: return "B 副键"
         case .select: return "选择"
         case .start: return "开始"
         case .fast: return "快进"
@@ -215,6 +215,8 @@ struct ComboConfig: Codable, Identifiable {
     var y: Double
     var scale: Double
     var visible: Bool
+    /// true = 连发（按住不停发），false = 单发（按一下发一次）。
+    var turbo: Bool
 
     init(
         id: UUID = UUID(),
@@ -223,7 +225,8 @@ struct ComboConfig: Codable, Identifiable {
         x: Double = 0.5,
         y: Double = 0.2,
         scale: Double = 0.9,
-        visible: Bool = true
+        visible: Bool = true,
+        turbo: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -232,6 +235,21 @@ struct ComboConfig: Codable, Identifiable {
         self.y = y
         self.scale = scale
         self.visible = visible
+        self.turbo = turbo
+    }
+
+    /// 老存档里的组合键没有 turbo 字段，缺了就当单发。
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let fallback = ComboConfig()
+        self.id = (try? container.decodeIfPresent(UUID.self, forKey: .id)) ?? fallback.id
+        self.name = (try? container.decodeIfPresent(String.self, forKey: .name)) ?? fallback.name
+        self.keys = (try? container.decodeIfPresent([PadKey].self, forKey: .keys)) ?? fallback.keys
+        self.x = (try? container.decodeIfPresent(Double.self, forKey: .x)) ?? fallback.x
+        self.y = (try? container.decodeIfPresent(Double.self, forKey: .y)) ?? fallback.y
+        self.scale = (try? container.decodeIfPresent(Double.self, forKey: .scale)) ?? fallback.scale
+        self.visible = (try? container.decodeIfPresent(Bool.self, forKey: .visible)) ?? fallback.visible
+        self.turbo = (try? container.decodeIfPresent(Bool.self, forKey: .turbo)) ?? fallback.turbo
     }
 
     /// 组合键对应的按键掩码。
@@ -253,8 +271,10 @@ struct PadLayout: Codable {
     var showSelectStart: Bool
     var showFast: Bool
     var combos: [ComboConfig]
-    /// 设成连发的主键（存 PadElement.rawValue），比如 A 键一直按着就自动连发。
+    /// 明确设成连发的元素（PadElement.rawValue）。
     var turboKeys: [String]
+    /// 明确设成单发的元素；没写在这两个数组里的，按元素默认（副键连发、A/B 单发）。
+    var singleKeys: [String]
 
     init() {
         self.placements = [:]
@@ -267,6 +287,7 @@ struct PadLayout: Codable {
         self.showFast = true
         self.combos = []
         self.turboKeys = []
+        self.singleKeys = []
     }
 
     /// 少一个字段也别把整套调好的布局丢掉。
@@ -283,17 +304,25 @@ struct PadLayout: Codable {
         self.showFast = (try? container.decodeIfPresent(Bool.self, forKey: .showFast)) ?? fallback.showFast
         self.combos = (try? container.decodeIfPresent([ComboConfig].self, forKey: .combos)) ?? fallback.combos
         self.turboKeys = (try? container.decodeIfPresent([String].self, forKey: .turboKeys)) ?? fallback.turboKeys
+        self.singleKeys = (try? container.decodeIfPresent([String].self, forKey: .singleKeys)) ?? fallback.singleKeys
     }
 
-    /// 这个键是不是设成了连发。
+    /// 这个键现在是不是连发。
     func isTurbo(_ element: PadElement) -> Bool {
-        turboKeys.contains(element.rawValue)
+        if turboKeys.contains(element.rawValue) { return true }
+        if singleKeys.contains(element.rawValue) { return false }
+        // 默认：上面两个副键是连发用的，A/B 是单发。
+        return element == .turboA || element == .turboB
     }
 
     mutating func setTurbo(_ on: Bool, for element: PadElement) {
-        var keys = turboKeys.filter { $0 != element.rawValue }
-        if on { keys.append(element.rawValue) }
-        turboKeys = keys
+        turboKeys.removeAll { $0 == element.rawValue }
+        singleKeys.removeAll { $0 == element.rawValue }
+        if on {
+            turboKeys.append(element.rawValue)
+        } else {
+            singleKeys.append(element.rawValue)
+        }
     }
 
     func placement(for element: PadElement) -> PadPlacement {
@@ -308,6 +337,7 @@ struct PadLayout: Codable {
     mutating func resetToDefaults() {
         placements = [:]
         turboKeys = []
+        singleKeys = []
         globalScale = 1.0
         opacity = 0.85
         showTurbo = true

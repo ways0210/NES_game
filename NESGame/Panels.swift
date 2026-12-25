@@ -756,9 +756,9 @@ struct LayoutPanelView: View {
             }
 
             if !collapsed {
-                if let current = selected, current == .a || current == .b {
+                if let current = selected, current == .a || current == .b || current == .turboA || current == .turboB {
                     HStack(spacing: 12) {
-                        Text("这个键")
+                        Text("「\(current.title)」")
                             .font(.system(size: 12))
                             .foregroundStyle(.white.opacity(0.8))
                         Picker("这个键", selection: Binding(
@@ -938,7 +938,7 @@ struct ComboEditorView: View {
         PanelShell(title: "组合键", onClose: { dismiss() }) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text("一个组合键可以同时按下一个或多个键，最多 3 个。")
+                    Text("一个组合键可以同时按下一个或多个键，最多 3 个；下面还能选它是单发还是连发。")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.65))
 
@@ -992,6 +992,27 @@ struct ComboEditorView: View {
                 ForEach(PadKey.allCases) { key in
                     keyChip(key, combo: combo)
                 }
+            }
+
+            HStack(spacing: 12) {
+                Text("这个组合")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.75))
+                Picker("这个组合", selection: Binding(
+                    get: { combo.turbo },
+                    set: { newValue in
+                        update(combo.id) { $0.turbo = newValue }
+                    }
+                )) {
+                    Text("单发").tag(false)
+                    Text("连发").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 170)
+                Text(combo.turbo ? "按住不停发" : "按一下发一次")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.white.opacity(0.55))
+                Spacer()
             }
         }
         .padding(12)
