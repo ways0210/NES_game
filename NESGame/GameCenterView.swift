@@ -108,7 +108,7 @@ final class GameCenterStore: ObservableObject {
             in: html
         )
         let cheat = HTMLText.firstCapture(
-            pattern: #"(?:金手指|Game Genie|Cheat Code)[：:\\s]*([^<\\r\\n]{2,240})"#,
+            pattern: #"(?:金手指|Game Genie|Cheat Code)[：:\s]*([^<\r\n]{2,240})"#,
             in: html,
             options: [.caseInsensitive]
         ).map(HTMLText.clean)
@@ -246,7 +246,7 @@ private enum HTMLText {
     static func clean(_ value: String) -> String {
         let noTags = value.replacingOccurrences(of: #"<[^>]+>"#, with: " ", options: .regularExpression)
         return decode(noTags)
-            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .replacingOccurrences(of: "\s+", with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
