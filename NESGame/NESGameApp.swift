@@ -22,7 +22,7 @@ enum NESOrientation {
         scene.keyWindow?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
         let preferences = UIWindowScene.GeometryPreferences.iOS(interfaceOrientations: mask)
         scene.requestGeometryUpdate(preferences) { error in
-            print("Orientation update failed: \\(error.localizedDescription)")
+            print("Orientation update failed: \(error.localizedDescription)")
         }
     }
 }
