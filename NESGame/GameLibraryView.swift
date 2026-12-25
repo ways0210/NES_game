@@ -375,6 +375,78 @@ private struct GameCoverView: View {
     }
 }
 
+
+// MARK: - 游戏分类与手动分组
+
+enum GameCategory {
+    static let automatic = ["角色", "格斗", "模拟", "动作", "射击", "冒险", "益智", "体育", "竞速", "策略", "其它"]
+
+    static func name(for game: LocalGame) -> String {
+        let source = "\(game.title) \(game.fileName)".lowercased()
+        let rules: [(String, [String])] = [
+            ("角色", ["角色", "rpg", "勇者", "最终幻想", "吞食天地", "重装机兵", "梦幻"]),
+            ("格斗", ["格斗", "拳", "街头霸王", "双截龙", "忍者神龟", "功夫", "龙珠"]),
+            ("模拟", ["模拟", "大富翁", "牧场", "三国志", "主题公园", "经营"]),
+            ("射击", ["射击", "打飞机", "雷电", "沙罗曼蛇", "魂斗罗", "合金弹头", "1942", "1943"]),
+            ("竞速", ["赛车", "竞速", "马里奥赛车", "越野", "摩托", "f1"]),
+            ("体育", ["体育", "足球", "篮球", "棒球", "网球", "高尔夫", "世界杯", "奥运"]),
+            ("益智", ["益智", "俄罗斯方块", "泡泡龙", "推箱子", "消除", "拼图"]),
+            ("策略", ["策略", "战棋", "火焰纹章", "信长", "大战略"]),
+            ("冒险", ["冒险", "塞尔达", "洛克人", "恶魔城", "银河战士", "冒险岛"]),
+            ("动作", ["动作", "超级马里奥", "马里奥", "忍者", "快打", "赤影战士"])
+        ]
+        for (category, words) in rules where words.contains(where: { source.contains($0) }) {
+            return category
+        }
+        return "其它"
+    }
+}
+
+enum GameGroupStore {
+    private static let groupsKey = "nes.gameGroups"
+    private static let assignmentsKey = "nes.gameGroupAssignments"
+
+    static var groups: [String] {
+        get { UserDefaults.standard.stringArray(forKey: groupsKey) ?? [] }
+        set { UserDefaults.standard.set(newValue, forKey: groupsKey) }
+    }
+
+    static var assignments: [String: String] {
+        get { UserDefaults.standard.dictionary(forKey: assignmentsKey) as? [String: String] ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: assignmentsKey) }
+    }
+
+    static func group(for game: LocalGame) -> String {
+        assignments[game.id.uuidString] ?? "其它"
+    }
+
+    static func assign(_ game: LocalGame, to group: String?) {
+        var values = assignments
+        if let group { values[game.id.uuidString] = group }
+        else { values.removeValue(forKey: game.id.uuidString) }
+        assignments = values
+    }
+
+    static func add(_ name: String) {
+        let cleaned = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, !groups.contains(cleaned), cleaned != "全部", cleaned != "其它" else { return }
+        groups.append(cleaned)
+    }
+
+    static func delete(_ name: String) {
+        groups.removeAll { $0 == name }
+        var values = assignments
+        values = values.filter { $0.value != name }
+        assignments = values
+    }
+
+    static func moveGroup(from source: IndexSet, to destination: Int) {
+        var values = groups
+        values.move(fromOffsets: source, toOffset: destination)
+        groups = values
+    }
+}
+
 struct GameLibraryView: View {
     @StateObject private var library = GameLibrary()
     @State private var showingImporter = false
@@ -387,8 +459,11 @@ struct GameLibraryView: View {
     @State private var renamingGame: LocalGame?
     @State private var coverRefreshToken = 0
     @State private var showingDeleteAllConfirmation = false
+    @State private var selectedCategory = "全部"
+    @State private var groupRefreshToken = 0
 
     @AppStorage("nes.gameLibrary.columns") private var columnCount = 2
+    @AppStorage("nes.category.mode") private var categoryMode = "automatic"
 
     private var columns: [GridItem] {
         Array(repeating: GridItem(.flexible(minimum: 0), spacing: 10), count: columnCount)
@@ -417,11 +492,50 @@ struct GameLibraryView: View {
                 return lhs.title.localizedStandardCompare(rhs.title) == .orderedDescending
             }
         }
-        guard !query.isEmpty else { return ordered }
-        return ordered.filter {
+        let categorized = ordered.filter { game in
+            if selectedCategory == "全部" { return true }
+            if categoryMode == "automatic" {
+                return GameCategory.name(for: game) == selectedCategory
+            }
+            return GameGroupStore.group(for: game) == selectedCategory
+        }
+        guard !query.isEmpty else { return categorized }
+        return categorized.filter {
             $0.title.localizedCaseInsensitiveContains(query)
                 || $0.fileName.localizedCaseInsensitiveContains(query)
         }
+    }
+
+    private var categoryItems: [String] {
+        categoryMode == "automatic" ? GameCategory.automatic : GameGroupStore.groups + ["其它"]
+    }
+
+    private func categoryCount(_ category: String) -> Int {
+        if category == "全部" { return library.games.count }
+        if categoryMode == "automatic" {
+            return library.games.filter { GameCategory.name(for: $0) == category }.count
+        }
+        return library.games.filter { GameGroupStore.group(for: $0) == category }.count
+    }
+
+    private func categoryChip(_ category: String) -> some View {
+        let count = categoryCount(category)
+        return Button {
+            selectedCategory = category
+        } label: {
+            HStack(spacing: 5) {
+                Text(category)
+                Text("\(count)")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(selectedCategory == category ? .white.opacity(0.85) : .white.opacity(0.55))
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 13)
+            .padding(.vertical, 9)
+            .background(selectedCategory == category ? Color.blue : Color.white.opacity(0.10), in: Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     private func showImportToast(_ text: String) {
@@ -433,6 +547,7 @@ struct GameLibraryView: View {
     }
 
     var body: some View {
+        let _ = groupRefreshToken
         NavigationStack {
             ZStack {
                 LinearGradient(colors: [Color(red: 0.07, green: 0.09, blue: 0.14),
@@ -518,6 +633,18 @@ struct GameLibraryView: View {
                         .background(.white.opacity(0.08), in: Capsule())
                     }
 
+                    if !library.games.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                categoryChip("全部")
+                                ForEach(categoryItems, id: \.self) { category in
+                                    categoryChip(category)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+
                     if library.games.isEmpty {
                         VStack(spacing: 14) {
                             Image(systemName: "gamecontroller")
@@ -573,6 +700,19 @@ struct GameLibraryView: View {
                                         } label: {
                                             Label("自定义名称", systemImage: "pencil")
                                         }
+                                        if categoryMode == "manual" {
+                                            Menu {
+                                                Button("移出分组") { GameGroupStore.assign(game, to: nil); groupRefreshToken += 1 }
+                                                ForEach(GameGroupStore.groups, id: \.self) { group in
+                                                    Button(group) {
+                                                        GameGroupStore.assign(game, to: group)
+                                                        groupRefreshToken += 1
+                                                    }
+                                                }
+                                            } label: {
+                                                Label("移动到分组", systemImage: "folder")
+                                            }
+                                        }
                                         Button(role: .destructive) { library.delete(game) } label: {
                                             Label("删除游戏", systemImage: "trash")
                                         }
@@ -602,7 +742,10 @@ struct GameLibraryView: View {
                         .transition(.opacity)
                 }
             }
-            .sheet(isPresented: $showingSettings) {
+            .sheet(isPresented: $showingSettings, onDismiss: {
+                groupRefreshToken += 1
+                if !categoryItems.contains(selectedCategory) { selectedCategory = "全部" }
+            }) {
                 GlobalSettingsView()
             }
             .sheet(item: $renamingGame) { game in
