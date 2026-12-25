@@ -113,6 +113,16 @@ final class GameLibrary: ObservableObject {
         saveIndex()
     }
 
+    /// 一次清空当前游戏库，并清理本地封面缓存。
+    func deleteAll() {
+        for game in games {
+            try? FileManager.default.removeItem(at: gamesURL.appendingPathComponent(game.storedName))
+        }
+        games.removeAll()
+        saveIndex()
+        GameCoverStore.clearCache()
+    }
+
     func romURL(for game: LocalGame) -> URL {
         gamesURL.appendingPathComponent(game.storedName)
     }
@@ -200,8 +210,8 @@ final class GameLibrary: ObservableObject {
 
 enum GameCoverMatcher {
     static func keyword(for game: LocalGame) -> String {
-        var name = (game.fileName as NSString).deletingPathExtension
-        if name.isEmpty { name = game.title }
+        var name = game.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.isEmpty { name = (game.fileName as NSString).deletingPathExtension }
         name = name
             .replacingOccurrences(of: "－", with: "-")
             .replacingOccurrences(of: "—", with: "-")
@@ -252,6 +262,11 @@ private enum GameCoverStore {
             .replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "=", with: "")
         return cacheDirectory.appendingPathComponent(key + ".img")
+    }
+
+    static func clearCache() {
+        try? FileManager.default.removeItem(at: cacheDirectory)
+        _ = cacheDirectory
     }
 
     static func image(for keyword: String) async -> UIImage? {
@@ -314,6 +329,7 @@ private enum GameCoverStore {
 private struct GameCoverView: View {
     let keyword: String
     let coverHeight: CGFloat
+    let refreshToken: Int
     @State private var cover: UIImage?
     @State private var isLoading = false
 
@@ -350,7 +366,7 @@ private struct GameCoverView: View {
         }
         .frame(height: coverHeight)
         .frame(maxWidth: .infinity)
-        .task(id: keyword) {
+        .task(id: "\(keyword)-\(refreshToken)") {
             guard !keyword.isEmpty else { return }
             isLoading = true
             cover = await GameCoverStore.image(for: keyword)
@@ -369,6 +385,8 @@ struct GameLibraryView: View {
     @State private var searchText = ""
     @State private var sortOrder: GameSortOrder = .newest
     @State private var renamingGame: LocalGame?
+    @State private var coverRefreshToken = 0
+    @State private var showingDeleteAllConfirmation = false
 
     @AppStorage("nes.gameLibrary.columns") private var columnCount = 2
 
@@ -441,6 +459,14 @@ struct GameLibraryView: View {
                                 Text("两列 · 标准").tag(2)
                                 Text("四列 · 紧凑").tag(4)
                             }
+                            if !library.games.isEmpty {
+                                Divider()
+                                Button(role: .destructive) {
+                                    showingDeleteAllConfirmation = true
+                                } label: {
+                                    Label("全部删除游戏", systemImage: "trash")
+                                }
+                            }
                         } label: {
                             Image(systemName: "arrow.up.arrow.down")
                                 .font(.headline)
@@ -457,9 +483,11 @@ struct GameLibraryView: View {
                         }
                         Button { showingImporter = true } label: {
                             Label("导入游戏", systemImage: "plus")
-                                .font(.headline)
+                                .font(.headline.weight(.bold))
+                                .foregroundStyle(.white)
                                 .padding(.horizontal, 18).padding(.vertical, 12)
-                                .background(.blue.gradient, in: Capsule())
+                                .background(Color.blue, in: Capsule())
+                                .overlay(Capsule().stroke(.white.opacity(0.28), lineWidth: 1))
                         }
                     }
 
@@ -522,7 +550,11 @@ struct GameLibraryView: View {
                                 ForEach(filteredGames) { game in
                                     Button { selectedGame = game } label: {
                                         VStack(alignment: .leading, spacing: 6) {
-                                            GameCoverView(keyword: GameCoverMatcher.keyword(for: game), coverHeight: coverHeight)
+                                            GameCoverView(
+                                                keyword: GameCoverMatcher.keyword(for: game),
+                                                coverHeight: coverHeight,
+                                                refreshToken: coverRefreshToken
+                                            )
                                             Text(game.title)
                                                 .font(.subheadline.weight(.semibold))
                                                 .lineLimit(1)
@@ -547,6 +579,10 @@ struct GameLibraryView: View {
                                     }
                                 }
                             }
+                        }
+                        .refreshable {
+                            library.refresh()
+                            coverRefreshToken += 1
                         }
                     }
                 }
@@ -597,6 +633,19 @@ struct GameLibraryView: View {
                                                        set: { if !$0 { errorMessage = nil } })) {
                 Button("好", role: .cancel) { errorMessage = nil }
             } message: { Text(errorMessage ?? "") }
+            .confirmationDialog(
+                "确定删除全部游戏？",
+                isPresented: $showingDeleteAllConfirmation,
+                titleVisibility: .visible
+            ) {
+                Button("删除全部游戏", role: .destructive) {
+                    library.deleteAll()
+                    showImportToast("游戏库已清空")
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("将删除游戏库中的全部 ROM 文件及封面缓存，此操作无法撤销。")
+            }
             .fullScreenCover(item: $selectedGame) { game in
                 GameScreenView(game: game, romURL: library.romURL(for: game))
             }
