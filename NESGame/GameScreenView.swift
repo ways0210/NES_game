@@ -9,7 +9,7 @@ final class GameRuntime: ObservableObject {
     @Published var frame: CGImage?
     @Published var errorMessage: String?
 
-    let runner = NESRunner()
+    let runner = NESGameRunner()\n    private var heldButtons: NES.Controller.Button = []
     private let romURL: URL
     private var playTask: Task<Void, Never>?
 
@@ -47,11 +47,11 @@ final class GameRuntime: ObservableObject {
     }
 
     func press(_ button: NES.Controller.Button) {
-        runner.controllers.press(button, for: .one)
+        heldButtons.insert(button)\n        let buttons = heldButtons\n        Task { await runner.setInputs(buttons) }
     }
 
     func release(_ button: NES.Controller.Button) {
-        runner.controllers.release(button, for: .one)
+        heldButtons.remove(button)\n        let buttons = heldButtons\n        Task { await runner.setInputs(buttons) }
     }
 
     private static func makeImage(_ frame: NES.Frame) -> CGImage? {
