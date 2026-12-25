@@ -190,6 +190,12 @@ actor NESGameRunner {
         ramWrites = writes
     }
 
+    /// 读出内部 RAM（2KB），给内存搜索用。
+    func readRAM() -> [UInt8] {
+        let memory = emulator.cpu.memoryManager
+        return (0..<0x0800).map { memory.read(from: UInt16($0)) }
+    }
+
     /// 每帧把内存码写回去：只写内部 RAM(0x0000-0x1FFF) 和卡带 WRAM(0x6000-0x7FFF)，
     /// 免得误改 PPU/APU 寄存器把画面声音搞坏。
     private func applyRAMCheats() {
@@ -759,6 +765,12 @@ final class GameRuntime: ObservableObject {
             .filter { $0.enabled && $0.kind != .ram }
             .map { "\($0.kind.rawValue)|\($0.code)|\($0.address)|\($0.value)|\($0.hasCompare)|\($0.compare)" }
             .sorted()
+    }
+
+    /// 内存搜索要的整块 RAM 快照。
+    func ramSnapshot() async -> [UInt8]? {
+        let bytes = await runner.readRAM()
+        return bytes.isEmpty ? nil : bytes
     }
 
     private func pushRAMCheats() {

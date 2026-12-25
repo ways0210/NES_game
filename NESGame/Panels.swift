@@ -182,7 +182,7 @@ struct CheatPanelView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var entries: [CheatEntry] = []
     @State private var showAddForm = false
-    @State private var showLibrary = false
+    @State private var showSearch = false
     @State private var draftCode = ""
     @State private var draftName = ""
     @State private var entryKind: CheatKind = .gameGenie
@@ -200,17 +200,8 @@ struct CheatPanelView: View {
                         .font(.system(size: 12))
                         .foregroundStyle(.white.opacity(0.5))
 
-                    if !availablePresets.isEmpty {
-                        Text("《\(matchedGameName)》可用的现成码")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.65))
-                        ForEach(availablePresets) { preset in
-                            presetRow(preset)
-                        }
-                    }
-
                     if entries.isEmpty {
-                        Text("还没有加进来的金手指。上面能用的码点「+」就行，也可以自己添加。")
+                        Text("还没有金手指。点「内存搜索」自己在游戏里找（像八门神器那样），也能手动加现成的码。")
                             .font(.footnote)
                             .foregroundStyle(.white.opacity(0.6))
                             .padding(.vertical, 6)
@@ -221,8 +212,8 @@ struct CheatPanelView: View {
                     }
 
                     HStack(spacing: 10) {
-                        actionButton("内置码库", icon: "books.vertical.fill") {
-                            showLibrary = true
+                        actionButton("内存搜索", icon: "magnifyingglass") {
+                            showSearch = true
                         }
                         actionButton(showAddForm ? "收起输入" : "自己添加", icon: showAddForm ? "chevron.up" : "plus") {
                             withAnimation(.easeInOut(duration: 0.16)) {
@@ -237,7 +228,7 @@ struct CheatPanelView: View {
                             .transition(.opacity.combined(with: .move(edge: .top)))
                     }
 
-                    Text("⚠️ 改内存的码开关立即生效；改 ROM 的码会重新加载游戏，进度会从头开始。")
+                    Text("⚠️ 内存码开关立即生效；Game Genie 码会重新加载游戏。搜索时先把游戏暂停，数值才对得上。")
                         .font(.caption)
                         .foregroundStyle(.orange.opacity(0.9))
                         .padding(.top, 4)
@@ -248,12 +239,9 @@ struct CheatPanelView: View {
         .onAppear {
             entries = runtime.cheats
         }
-        .sheet(isPresented: $showLibrary) {
-            CheatPresetSheet(
-                addedCodes: Set(entries.map { displayName($0) }),
-                initialGame: CheatPresetLibrary.guessGame(fileName: runtime.game.storedName)
-            ) { preset in
-                addPreset(preset)
+        .sheet(isPresented: $showSearch) {
+            RAMSearchSheet(runtime: runtime) { address, value, width in
+                lockAddress(address, value: value, width: width)
             }
         }
     }
@@ -400,44 +388,6 @@ struct CheatPanelView: View {
         }
     }
 
-    /// 按游戏名匹配到的现成码（已经加进来的不重复列）。
-    private var matchedGameName: String {
-        CheatPresetLibrary.guessGame(fileName: runtime.game.storedName) ?? runtime.game.storedName
-    }
-
-    private var availablePresets: [CheatPreset] {
-        let added = Set(entries.map { $0.code })
-        return CheatPresetLibrary.matchedPresets(fileName: runtime.game.storedName)
-            .filter { !added.contains($0.code) }
-    }
-
-    private func presetRow(_ preset: CheatPreset) -> some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(preset.name)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white)
-                Text("\(preset.code) · \(preset.kindText)")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.45))
-            }
-            Spacer(minLength: 6)
-            Button {
-                addPreset(preset)
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 30, height: 30)
-                    .background(.blue.opacity(0.7), in: Circle())
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-    }
-
     private var preview: CheatPatch? {
         if entryKind == .ram { return nil }
         if entryKind == .manual {
@@ -500,18 +450,14 @@ struct CheatPanelView: View {
         errorText = nil
     }
 
-    private func addPreset(_ preset: CheatPreset) {
-        guard !entries.contains(where: { $0.code == preset.code }) else { return }
-        var entry = CheatEntry(kind: preset.kind)
-        entry.code = preset.code
-        entry.name = preset.note.isEmpty ? preset.name : "\(preset.name)：\(preset.note)"
+    /// 搜索到的地址直接锁住：加一条内存码并开启。
+    private func lockAddress(_ address: UInt16, value: Int, width: Int) {
+        var entry = CheatEntry(kind: .ram)
+        entry.code = MemoryScanner.lockCode(address: address, value: value, width: width)
+        entry.name = String(format: "锁定 0x%04X = %d", Int(address), value)
         entry.enabled = true
-        switch preset.kind {
-        case .ram:
-            guard (try? RAMCheat.writes(from: preset.code)) != nil else { return }
-        case .manual, .gameGenie:
-            guard (try? GameGenie.patch(for: entry)) != nil else { return }
-        }
+        guard (try? RAMCheat.writes(from: entry.code)) != nil else { return }
+        guard !entries.contains(where: { $0.code == entry.code }) else { return }
         entries.append(entry)
         runtime.applyCheats(entries)
     }
@@ -529,84 +475,231 @@ struct CheatPanelView: View {
 }
 
 /// 内置码库：先选游戏，只显示这个游戏的码，点一下就能加进来。
-struct CheatPresetSheet: View {
-    let addedCodes: Set<String>
-    let initialGame: String?
-    let onPick: (CheatPreset) -> Void
+/// 内存搜索：像八门神器那样，先搜数值，改变数值后再收窄，最后把地址锁住。
+struct RAMSearchSheet: View {
+    @ObservedObject var runtime: GameRuntime
+    let onLock: (UInt16, Int, Int) -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @State private var selectedGame: String = ""
 
-    private var games: [String] { CheatPresetLibrary.games }
+    @State private var width = 1
+    @State private var valueText = ""
+    @State private var scanner = MemoryScanner()
+    @State private var ram: [UInt8] = []
+    @State private var scanned = false
+    @State private var busy = false
+    @State private var notice: String?
+    @State private var lockedText: String?
 
-    private var visiblePresets: [CheatPreset] {
-        selectedGame.isEmpty ? CheatPresetLibrary.all : CheatPresetLibrary.presets(for: selectedGame)
+    private var candidates: [UInt16] { scanner.candidates }
+
+    private var parsedValue: Int? {
+        let text = valueText.trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty else { return nil }
+        if text.lowercased().hasPrefix("0x") {
+            return Int(text.dropFirst(2), radix: 16)
+        }
+        return Int(text)
     }
 
     var body: some View {
         NavigationStack {
             List {
                 Section {
-                    Picker("游戏", selection: $selectedGame) {
-                        Text("全部游戏").tag("")
-                        ForEach(games, id: \.self) { game in
-                            Text(game).tag(game)
-                        }
+                    Picker("类型", selection: $width) {
+                        Text("单字节 0-255").tag(1)
+                        Text("双字节 0-65535").tag(2)
                     }
-                    .pickerStyle(.menu)
+                    .pickerStyle(.segmented)
+
+                    TextField("游戏里看到的数值，例如 3", text: $valueText)
+                        .keyboardType(.numbersAndPunctuation)
+
+                    HStack(spacing: 8) {
+                        button("首次搜索", tint: .orange) { firstSearch() }
+                        button("再次搜索", tint: .blue) { narrowEqual() }
+                        button("清空", tint: .gray) { clearSearch() }
+                    }
+                } header: {
+                    Text("1. 搜数值")
                 } footer: {
-                    Text("每个游戏的金手指不一样，先挑你要玩的游戏，再点右边的加号。")
+                    Text("先把游戏暂停，看清楚命数/血量是多少再搜。搜完回游戏让数值变化，再点下面的条件。")
                 }
 
                 Section {
-                    ForEach(visiblePresets) { preset in
-                        Button {
-                            onPick(preset)
-                            dismiss()
-                        } label: {
-                            HStack(spacing: 12) {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(preset.name)
-                                        .font(.system(size: 15, weight: .semibold))
-                                        .foregroundStyle(.primary)
-                                    Text("\(preset.code) · \(preset.note)")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if addedCodes.contains(preset.code) {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .foregroundStyle(.green)
-                                } else {
-                                    Image(systemName: "plus.circle")
-                                        .foregroundStyle(.blue)
-                                }
+                    HStack(spacing: 8) {
+                        button("变了", tint: .green) { narrow(.changed) }
+                        button("没变", tint: .green) { narrow(.unchanged) }
+                        button("变大", tint: .teal) { narrow(.increased) }
+                        button("变小", tint: .teal) { narrow(.decreased) }
+                    }
+                } header: {
+                    Text("2. 数值怎么变化了")
+                }
+
+                Section {
+                    if let notice {
+                        Text(notice)
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                    if let lockedText {
+                        Text(lockedText)
+                            .font(.caption)
+                            .foregroundStyle(.green)
+                    }
+                    if !scanned {
+                        Text("还没有搜索过。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("还剩 \(candidates.count) 个地址")
+                            .font(.system(size: 14, weight: .semibold))
+                        if candidates.isEmpty {
+                            Text("没剩下候选了，点「清空」重新搜一次。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(Array(candidates.prefix(80)), id: \.self) { address in
+                                resultRow(address)
+                            }
+                            if candidates.count > 80 {
+                                Text("只显示前 80 个，接着收窄几次就剩几个了。")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
                             }
                         }
                     }
                 } header: {
-                    Text(selectedGame.isEmpty ? "全部" : selectedGame)
+                    Text("3. 点一下就把地址锁住")
                 }
 
                 Section {
-                    Text("码库只放我核对过的经典码。你要的游戏没在里面，把码发我，我加进去，以后就只剩开关了。")
+                    Text("锁住之后会出现在金手指列表里，开关一关就恢复。地址锁的是这个游戏的当前进度，退出游戏不会自己找回。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
-            .navigationTitle("内置码库")
+            .navigationTitle("内存搜索")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("关闭") { dismiss() }
                 }
             }
-            .onAppear {
-                if selectedGame.isEmpty, let initialGame {
-                    selectedGame = initialGame
+            .onChange(of: width) { _, _ in
+                clearSearch()
+            }
+            .disabled(busy)
+            .overlay {
+                if busy {
+                    ProgressView()
+                        .padding(20)
+                        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 12))
                 }
             }
         }
+    }
+
+    private func resultRow(_ address: UInt16) -> some View {
+        let value = scanner.currentValue(at: address, in: ram)
+        return Button {
+            onLock(address, value, width)
+            lockedText = String(format: "已加进金手指：0x%04X = %d", Int(address), value)
+        } label: {
+            HStack {
+                Text(String(format: "0x%04X", Int(address)))
+                    .font(.system(size: 14, design: .monospaced))
+                Spacer()
+                Text("= \(value)")
+                    .font(.system(size: 14, weight: .semibold, design: .monospaced))
+                Image(systemName: "lock.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.blue)
+            }
+        }
+    }
+
+    private func button(_ title: String, tint: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .background(tint.opacity(0.75), in: RoundedRectangle(cornerRadius: 9))
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: 搜索动作
+
+    private func firstSearch() {
+        guard let value = parsedValue else {
+            notice = "先填游戏里看到的数值"
+            return
+        }
+        busy = true
+        notice = nil
+        lockedText = nil
+        Task {
+            let snapshot = await runtime.ramSnapshot()
+            await MainActor.run {
+                busy = false
+                guard let snapshot, !snapshot.isEmpty else {
+                    notice = "读不到内存，先让游戏跑起来"
+                    return
+                }
+                scanner = MemoryScanner(width: width)
+                scanner.reset(with: snapshot)
+                scanner.filter(.equal(value), ram: snapshot)
+                ram = snapshot
+                scanned = true
+                if candidates.isEmpty {
+                    notice = "一个地址都没对上，换个类型（单字节/双字节）再试"
+                }
+            }
+        }
+    }
+
+    private func narrowEqual() {
+        guard let value = parsedValue else {
+            notice = "先填现在的数值"
+            return
+        }
+        narrow(.equal(value))
+    }
+
+    private func narrow(_ mode: RAMScanMode) {
+        guard scanned else {
+            notice = "先做一次「首次搜索」"
+            return
+        }
+        busy = true
+        notice = nil
+        Task {
+            let snapshot = await runtime.ramSnapshot()
+            await MainActor.run {
+                busy = false
+                guard let snapshot, !snapshot.isEmpty else {
+                    notice = "读不到内存"
+                    return
+                }
+                let left = scanner.filter(mode, ram: snapshot)
+                ram = snapshot
+                if left == 0 {
+                    notice = "没剩下候选了，点「清空」重新搜一次"
+                }
+            }
+        }
+    }
+
+    private func clearSearch() {
+        scanner = MemoryScanner(width: width)
+        ram = []
+        scanned = false
+        notice = nil
+        lockedText = nil
     }
 }
 
