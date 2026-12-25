@@ -200,6 +200,13 @@ struct CheatPanelView: View {
                         .font(.system(size: 12))
                         .foregroundStyle(.white.opacity(0.5))
 
+                    Text("诊断构建：1.1 (2)")
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundStyle(.cyan)
+                    Text(runtime.gameGenieRecognitionStatus)
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.75))
+
                     if let version = runtime.recognizedGameGenieVersion {
                         Label("已精确识别：\(version)", systemImage: "checkmark.seal.fill")
                             .font(.caption.weight(.semibold))
