@@ -369,6 +369,7 @@ final class GameRuntime: ObservableObject {
     @Published var isFastForward = false
     @Published var cheats: [CheatEntry] = []
     @Published private(set) var recognizedGameGenieVersion: String?
+    @Published private(set) var romIdentitySummary: String?
     @Published var autoSaveAvailable = false
     @Published var soundEnabled = true
 
@@ -743,8 +744,20 @@ final class GameRuntime: ObservableObject {
     /// 只按 ROM 内容校验匹配预设码；文件名相似或游戏名相同都不会触发匹配。
     private func loadCheatsAndRecognizedCatalog() {
         let saved = CheatStore.shared.cheats(for: game.storedName)
-        guard let cartridge = try? NES.Cartridge(bytes: romBytes),
-              let match = GameGenieCatalog.games(matching: cartridge.romIdentity).first else {
+        guard let cartridge = try? NES.Cartridge(bytes: romBytes) else {
+            recognizedGameGenieVersion = nil
+            romIdentitySummary = nil
+            cheats = saved
+            return
+        }
+
+        if let identity = cartridge.romIdentity {
+            romIdentitySummary = "数据 CRC32 \(String(format: "%08X", identity.crc32)) · 文件 CRC32 \(String(format: "%08X", identity.fileCRC32)) · Mapper \(identity.mapperNumber)"
+        } else {
+            romIdentitySummary = nil
+        }
+
+        guard let match = GameGenieCatalog.games(matching: cartridge.romIdentity).first else {
             recognizedGameGenieVersion = nil
             cheats = saved
             return
