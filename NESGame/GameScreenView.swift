@@ -69,7 +69,7 @@ final class AudioOutput: @unchecked Sendable {
     private let engine = AVAudioEngine()
     private let ring = AudioRingBuffer(capacity: 32_768)
     private var sourceNode: AVAudioSourceNode?
-    private(set) var sampleRate: Double = APU.defaultSampleRate
+    private(set) var sampleRate: Double = NES.APU.defaultSampleRate
     private(set) var isRunning = false
     private var muted = false
     private var sessionActive = false
@@ -83,7 +83,7 @@ final class AudioOutput: @unchecked Sendable {
             try? session.setActive(true)
             sessionActive = true
         }
-        let rate = session.sampleRate > 8_000 ? session.sampleRate : APU.defaultSampleRate
+        let rate = session.sampleRate > 8_000 ? session.sampleRate : NES.APU.defaultSampleRate
         sampleRate = rate
         guard let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1) else { return }
 
