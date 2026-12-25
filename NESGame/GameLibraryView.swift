@@ -67,9 +67,38 @@ final class GameLibrary: ObservableObject {
     }
 
     private func loadIndex() {
-        guard let data = try? Data(contentsOf: indexURL),
-              let decoded = try? JSONDecoder().decode([LocalGame].self, from: data) else { return }
-        games = decoded.filter { FileManager.default.fileExists(atPath: romURL(for: $0).path) }
+        let decoded: [LocalGame]
+        if let data = try? Data(contentsOf: indexURL),
+           let saved = try? JSONDecoder().decode([LocalGame].self, from: data) {
+            decoded = saved
+        } else {
+            decoded = []
+        }
+
+        var loaded = decoded.filter { FileManager.default.fileExists(atPath: romURL(for: $0).path) }
+        let knownFiles = Set(loaded.map(\.storedName))
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: gamesURL,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        )) ?? []
+
+        // 用户也可以直接把 ROM 复制到「文件 App/NES Game/NESGames」目录；
+        // 下次打开 App 时自动收录，不需要再走一次导入选择器。
+        for url in files where url.pathExtension.lowercased() == "nes"
+            && !knownFiles.contains(url.lastPathComponent) {
+            guard let data = try? Data(contentsOf: url),
+                  data.count >= 16,
+                  data.prefix(4) == Data([0x4E, 0x45, 0x53, 0x1A]) else { continue }
+            loaded.append(LocalGame(
+                title: url.deletingPathExtension().lastPathComponent,
+                fileName: url.lastPathComponent,
+                storedName: url.lastPathComponent
+            ))
+        }
+
+        games = loaded
+        saveIndex()
     }
 
     private func saveIndex() {
