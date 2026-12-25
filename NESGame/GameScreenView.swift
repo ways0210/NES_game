@@ -201,7 +201,18 @@ actor NESGameRunner {
 
     /// 返回灰屏诊断需要的内核运行进度，不暴露 ROM 内容。
     func diagnosticSnapshot() -> String {
-        "CPU累计周期：\(emulator.cpu.clockCycleCount)；模拟器已完成帧数：\(completedFrames)"
+        let state = emulator.diagnosticsSnapshot()
+        return """
+        CPU累计周期：\(state.cpuCycleCount)
+        CPU程序计数器：$\(String(format: "%04X", state.cpuProgramCounter))
+        最近执行指令：$\(String(format: "%02X", state.cpuLastOpcode))
+        PPU帧数：\(state.ppuFrame)
+        PPU扫描线/点位：\(state.ppuScanline)/\(state.ppuDot)
+        Mapper：\(state.mapperNumber.map(String.init) ?? "--")
+        Mapper IRQ：\(state.mapperIRQPending ? "触发" : "未触发")
+        APU IRQ：\(state.apuIRQPending ? "触发" : "未触发")
+        前端完成帧数：\(completedFrames)
+        """
     }
 
     /// 读出内部 RAM（2KB），给内存搜索用。
