@@ -189,12 +189,12 @@ struct GlobalSettingsView: View {
 
                 Section {
                     NavigationLink {
-                        ROMDiagnosticsView()
+                        DiagnosticsHistoryView()
                     } label: {
                         Label("诊断工具", systemImage: "stethoscope")
                     }
                 } footer: {
-                    Text("检查已导入游戏的 ROM 文件头、Mapper、容量与 CRC32，遇到无法启动或异常画面时可导出报告。")
+                    Text("查看游戏启动、异常退出和疑似灰屏记录，并分享诊断报告。")
                 }
 
                 Section {
@@ -240,233 +240,69 @@ struct GlobalSettingsView: View {
 }
 
 
-// MARK: - ROM 诊断工具
+// MARK: - 诊断记录入口
 
-private struct ROMDiagnosticReport {
-    let gameTitle: String
-    let fileName: String
-    let fileSize: Int
-    let crc32: String
-    let headerValid: Bool
-    let format: String
-    let mapper: Int?
-    let submapper: Int
-    let prgSize: Int?
-    let chrSize: Int?
-    let hasTrainer: Bool
-    let hasBattery: Bool
-    let mirroring: String
-    let warnings: [String]
-
-    static func inspect(_ data: Data, game: LocalGame) -> ROMDiagnosticReport {
-        let bytes = [UInt8](data)
-        let crc = crc32(bytes)
-        let valid = bytes.count >= 16 &&
-            Array(bytes.prefix(4)) == [0x4E, 0x45, 0x53, 0x1A]
-
-        guard valid else {
-            return ROMDiagnosticReport(
-                gameTitle: game.title, fileName: game.fileName,
-                fileSize: bytes.count, crc32: crc, headerValid: false,
-                format: "无法识别", mapper: nil, submapper: 0,
-                prgSize: nil, chrSize: nil, hasTrainer: false,
-                hasBattery: false, mirroring: "未知",
-                warnings: [bytes.count < 16 ? "文件不足 16 字节，缺少完整 iNES 文件头。" : "文件头魔数不正确，不是有效的 iNES/NES 2.0 文件。"]
-            )
-        }
-
-        let flags6 = bytes[6]
-        let flags7 = bytes[7]
-        let isNES2 = (flags7 & 0x0C) == 0x08
-        let mapperLow = Int(flags6 >> 4)
-        let mapperHigh = Int(flags7 & 0xF0)
-        let mapperExtended = isNES2 ? Int(bytes[8] & 0x0F) << 8 : 0
-        let mapper = mapperLow | mapperHigh | mapperExtended
-        let submapper = isNES2 ? Int(bytes[8] >> 4) : 0
-
-        let prgUnits = Int(bytes[4])
-        let chrUnits = Int(bytes[5])
-        let prgSize = isNES2 && (bytes[9] & 0x0F) == 0x0F
-            ? nil : (prgUnits | (isNES2 ? Int(bytes[9] & 0x0F) << 8 : 0)) * 16_384
-        let chrSize = isNES2 && (bytes[9] >> 4) == 0x0F
-            ? nil : (chrUnits | (isNES2 ? Int(bytes[9] >> 4) << 8 : 0)) * 8_192
-
-        let trainer = (flags6 & 0x04) != 0
-        let battery = (flags6 & 0x02) != 0
-        let mirroring = (flags6 & 0x08) != 0 ? "四屏" : ((flags6 & 0x01) != 0 ? "垂直" : "水平")
-        var warnings: [String] = []
-
-        if prgUnits == 0 && (!isNES2 || (bytes[9] & 0x0F) != 0x0F) {
-            warnings.append("PRG-ROM 容量为 0，文件头可能异常。")
-        }
-        if trainer && bytes.count < 16 + 512 {
-            warnings.append("文件头声明包含 Trainer，但文件长度不足以容纳 Trainer。")
-        }
-        if let prgSize, let chrSize {
-            let expected = 16 + (trainer ? 512 : 0) + prgSize + chrSize
-            if bytes.count < expected {
-                warnings.append("文件长度小于文件头声明的 ROM 数据总长度（至少 \(expected) 字节）。")
-            } else if bytes.count > expected && !isNES2 {
-                warnings.append("文件末尾存在额外数据；可能是文件尾附加内容或非标准格式。")
-            }
-        }
-        if !isNES2 && bytes[12...15].contains(where: { $0 != 0 }) {
-            warnings.append("iNES 保留字段不为零，可能是旧式非标准文件头。")
-        }
-        if mapper != 0 && ![1, 2, 3, 4, 7].contains(mapper) {
-            warnings.append("当前模拟核心已知支持的 Mapper 范围有限；Mapper \(mapper) 可能无法运行。")
-        }
-        if warnings.isEmpty {
-            warnings.append("文件头与声明容量未发现明显异常；这不代表模拟器一定兼容该游戏。")
-        }
-
-        return ROMDiagnosticReport(
-            gameTitle: game.title, fileName: game.fileName,
-            fileSize: bytes.count, crc32: crc, headerValid: true,
-            format: isNES2 ? "NES 2.0" : "iNES 1.0",
-            mapper: mapper, submapper: submapper,
-            prgSize: prgSize, chrSize: chrSize,
-            hasTrainer: trainer, hasBattery: battery,
-            mirroring: mirroring, warnings: warnings
-        )
-    }
-
-    private static func crc32(_ bytes: [UInt8]) -> String {
-        var crc: UInt32 = 0xFFFF_FFFF
-        for byte in bytes {
-            crc ^= UInt32(byte)
-            for _ in 0..<8 {
-                crc = (crc & 1) == 1 ? (crc >> 1) ^ 0xEDB8_8320 : crc >> 1
-            }
-        }
-        return String(format: "%08X", crc ^ 0xFFFF_FFFF)
-    }
-
-    static func sizeText(_ value: Int?) -> String {
-        guard let value else { return "特殊编码，暂不换算" }
-        return String(format: "%.2f KB", Double(value) / 1024)
-    }
-
-    var text: String {
-        var lines = [
-            "NES 游戏诊断报告",
-            "游戏：\(gameTitle)",
-            "文件名：\(fileName)",
-            "文件大小：\(fileSize) 字节",
-            "文件 CRC32：\(crc32)",
-            "文件头：\(headerValid ? "有效" : "无效")",
-            "格式：\(format)",
-            "Mapper：\(mapper.map(String.init) ?? "--")",
-            "Submapper：\(submapper)",
-            "PRG-ROM：\(Self.sizeText(prgSize))",
-            "CHR-ROM：\(Self.sizeText(chrSize))",
-            "Trainer：\(hasTrainer ? "有" : "无")",
-            "电池存档：\(hasBattery ? "有" : "无")",
-            "镜像模式：\(mirroring)",
-            "",
-            "检查结果："
-        ]
-        lines.append(contentsOf: warnings.map { "• \($0)" })
-        lines.append("")
-        lines.append("说明：本报告检查 ROM 文件结构，不会仅凭文件头判断游戏运行兼容性，也不包含 CPU/PPU 实时执行状态。")
-        return lines.joined(separator: "\n")
-    }
-}
-
-private struct ROMDiagnosticsView: View {
-    @State private var selectedGameID = ""
-    @State private var report: ROMDiagnosticReport?
-    @State private var errorMessage: String?
-    @State private var showingShare = false
-
-    private var games: [LocalGame] { GameLibrary.shared.games }
-    private var selectedGame: LocalGame? {
-        games.first { $0.id.uuidString == selectedGameID }
-    }
+private struct DiagnosticsHistoryView: View {
+    @State private var report = NESDiagnosticLog.settingsReport
+    @State private var showingClearConfirmation = false
 
     var body: some View {
         Form {
             Section {
-                if games.isEmpty {
-                    ContentUnavailableView(
-                        "游戏库为空",
-                        systemImage: "gamecontroller",
-                        description: Text("先导入 NES 游戏，再使用诊断工具。")
-                    )
-                } else {
-                    Picker("选择游戏", selection: $selectedGameID) {
-                        ForEach(games) { game in
-                            Text(game.title).tag(game.id.uuidString)
-                        }
+                HStack(spacing: 10) {
+                    Image(systemName: NESDiagnosticLog.hasActiveSession ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                        .foregroundStyle(NESDiagnosticLog.hasActiveSession ? .orange : .green)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(NESDiagnosticLog.hasActiveSession ? "发现未结束的游戏会话" : "没有未结束的游戏会话")
+                            .font(.subheadline.weight(.medium))
+                        Text(NESDiagnosticLog.hasActiveSession
+                             ? "如果这是重新打开 App 后看到的，可能与上次异常退出有关。"
+                             : "游戏运行记录会自动保存在这里。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
-                    Button {
-                        inspectSelectedGame()
-                    } label: {
-                        Label("开始检查", systemImage: "waveform.path.ecg")
-                    }
-                    .disabled(selectedGame == nil)
                 }
             } header: {
-                Text("ROM 文件检查")
+                Text("运行状态")
+            }
+
+            Section {
+                Text(report)
+                    .font(.system(.caption, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 4)
+            } header: {
+                Text("诊断报告")
             } footer: {
-                Text("读取本机已导入的 ROM，不会修改游戏文件或影响存档。")
+                Text("记录包含 ROM 头信息、Mapper、文件长度、CRC32、启动错误、异常退出和疑似灰屏事件；不会包含 ROM 文件内容。")
             }
 
-            if let report {
-                Section("检查结果") {
-                    LabeledContent("文件头", value: report.headerValid ? "有效" : "无效")
-                    LabeledContent("格式", value: report.format)
-                    LabeledContent("Mapper", value: report.mapper.map(String.init) ?? "--")
-                    LabeledContent("Submapper", value: "\(report.submapper)")
-                    LabeledContent("PRG-ROM", value: ROMDiagnosticReport.sizeText(report.prgSize))
-                    LabeledContent("CHR-ROM", value: ROMDiagnosticReport.sizeText(report.chrSize))
-                    LabeledContent("Trainer", value: report.hasTrainer ? "有" : "无")
-                    LabeledContent("电池存档", value: report.hasBattery ? "有" : "无")
-                    LabeledContent("镜像模式", value: report.mirroring)
-                    LabeledContent("文件大小", value: "\(report.fileSize) 字节")
-                    LabeledContent("CRC32", value: report.crc32)
+            Section {
+                ShareLink(item: report) {
+                    Label("分享诊断报告", systemImage: "square.and.arrow.up")
                 }
-
-                Section("诊断提示") {
-                    ForEach(report.warnings, id: \.self) { warning in
-                        Label(warning, systemImage: "info.circle")
-                            .font(.subheadline)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                Button("刷新记录", systemImage: "arrow.clockwise") {
+                    report = NESDiagnosticLog.settingsReport
                 }
-
-                Section {
-                    ShareLink(item: report.text) {
-                        Label("导出 / 分享诊断报告", systemImage: "square.and.arrow.up")
-                    }
-                }
-            }
-
-            if let errorMessage {
-                Section("检查失败") {
-                    Text(errorMessage)
-                        .foregroundStyle(.red)
+                Button("清空诊断记录", systemImage: "trash", role: .destructive) {
+                    showingClearConfirmation = true
                 }
             }
         }
         .navigationTitle("诊断工具")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear {
-            if selectedGameID.isEmpty {
-                selectedGameID = games.first?.id.uuidString ?? ""
+        .confirmationDialog("确定清空本机诊断记录？", isPresented: $showingClearConfirmation, titleVisibility: .visible) {
+            Button("清空记录", role: .destructive) {
+                NESDiagnosticLog.clearHistory()
+                report = NESDiagnosticLog.settingsReport
             }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("清空后无法恢复，不会影响游戏文件和存档。")
         }
-    }
-
-    private func inspectSelectedGame() {
-        guard let game = selectedGame else { return }
-        do {
-            let data = try Data(contentsOf: GameLibrary.shared.romURL(for: game))
-            report = ROMDiagnosticReport.inspect(data, game: game)
-            errorMessage = nil
-        } catch {
-            report = nil
-            errorMessage = "无法读取 ROM 文件：\(error.localizedDescription)"
+        .onAppear {
+            report = NESDiagnosticLog.settingsReport
         }
     }
 }
