@@ -1730,6 +1730,7 @@ enum BackupService {
     }
 
     /// 从备份包恢复；只覆盖同名的游戏和存档，不会删掉现在库里多出来的东西。
+    @MainActor
     @discardableResult
     static func restore(from url: URL) throws -> (games: Int, saves: Int) {
         let accessed = url.startAccessingSecurityScopedResource()
