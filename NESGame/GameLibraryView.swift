@@ -598,8 +598,10 @@ struct GameLibraryView: View {
                 VStack(alignment: .leading, spacing: 20) {
                     HStack(alignment: .center) {
                         Text("NES·GAME")
-                            .font(.system(size: 30, weight: .black, design: .rounded))
-                        Spacer()
+                            .font(.system(size: 22, weight: .black, design: .rounded))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.65)
+                        Spacer(minLength: 6)
                         Menu {
                             Picker("排序方式", selection: $sortOrder) {
                                 ForEach(GameSortOrder.allCases) { order in
@@ -649,9 +651,6 @@ struct GameLibraryView: View {
                             Button { selectDirectory("全部") } label: {
                                 Label("全部（\(library.games.count)）", systemImage: "square.grid.2x2")
                             }
-                            Button { selectDirectory("NES") } label: {
-                                Label("NES（\(library.games.count)）", systemImage: "gamecontroller")
-                            }
                             Button { selectDirectory("收藏") } label: {
                                 Label("收藏（\(library.games.filter { $0.isFavorite == true }.count)）", systemImage: "star")
                             }
@@ -661,23 +660,6 @@ struct GameLibraryView: View {
                             Divider()
                             Button { showingGameCenter = true } label: {
                                 Label("在线游戏中心", systemImage: "globe")
-                            }
-                            Menu {
-                                Button { showingImporter = true } label: {
-                                    Label("导入游戏", systemImage: "plus")
-                                }
-                                Button { showingSettings = true } label: {
-                                    Label("分类与按键设置", systemImage: "gearshape")
-                                }
-                                if !library.games.isEmpty {
-                                    Button(role: .destructive) {
-                                        showingDeleteAllConfirmation = true
-                                    } label: {
-                                        Label("清空游戏库", systemImage: "trash")
-                                    }
-                                }
-                            } label: {
-                                Label("游戏管理", systemImage: "folder")
                             }
                         } label: {
                             Label(directorySelection == "全部" ? "目录" : directorySelection,
