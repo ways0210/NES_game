@@ -158,6 +158,8 @@ actor NESGameRunner {
     /// 内存金手指：每帧往 CPU 内存里写一遍。
     private var ramWrites: [RAMCheat.Write] = []
     private var gameGenieCodes: [GameGenieCode] = []
+    /// 当前 ROM 的板子说明，灰屏提示里要用（界面线程直接读，所以不隔离）。
+    private nonisolated(unsafe) var mapperSummaryText = ""
 
     init(audio: AudioOutput) {
         self.audio = audio
@@ -166,6 +168,10 @@ actor NESGameRunner {
     /// 载入 ROM（每次都会重置内核与帧日志）。
     func load(romBytes bytes: [UInt8]) throws {
         let cartridge = try NES.Cartridge(bytes: bytes)
+        let board = cartridge.isCompatibilityMode
+            ? "Mapper \(cartridge.mapperID)（未专门支持，按通用方式兼容运行）"
+            : "Mapper \(cartridge.mapperID)"
+        mapperSummaryText = board
         self.romBytes = bytes
         emulator.load(cartridge: cartridge)
         emulator.cpu.memoryManager.setGameGenieCodes(gameGenieCodes)
@@ -197,6 +203,11 @@ actor NESGameRunner {
     func setGameGenieCodes(_ codes: [GameGenieCode]) {
         gameGenieCodes = codes
         emulator.cpu.memoryManager.setGameGenieCodes(codes)
+    }
+
+    /// 板子信息，给灰屏提示用。
+    nonisolated func mapperSummary() -> String {
+        mapperSummaryText
     }
 
     /// 返回灰屏诊断需要的内核运行进度，不暴露 ROM 内容。
@@ -1035,7 +1046,8 @@ final class GameRuntime: ObservableObject {
 
         if consecutiveBlankFrames >= 180 && !blankFrameWarningShown {
             blankFrameWarningShown = true
-            statusMessage = "检测到画面连续约 3 秒几乎只有单一颜色，可能存在 Mapper、PPU 或启动兼容问题；这不代表 ROM 文件已损坏。"
+            let board = runner.mapperSummary()
+            statusMessage = "检测到画面连续约 3 秒几乎只有单一颜色，可能存在 Mapper、PPU 或启动兼容问题；这不代表 ROM 文件已损坏。（\(board)）"
             Task { [weak self] in
                 guard let self else { return }
                 let runtime = await self.runner.diagnosticSnapshot()
