@@ -500,6 +500,7 @@ final class SettingsStore {
         if let data = try? JSONEncoder().encode(settings) {
             UserDefaults.standard.set(data, forKey: storageKey)
         }
+        PadLayoutStore.shared.captureActive(settings.layout)
     }
 
     /// 整体覆盖。
@@ -508,6 +509,7 @@ final class SettingsStore {
         if let data = try? JSONEncoder().encode(settings) {
             UserDefaults.standard.set(data, forKey: storageKey)
         }
+        PadLayoutStore.shared.captureActive(settings.layout)
     }
 }
 
@@ -1391,4 +1393,493 @@ enum ZipReader {
         throw ZipError.corrupt
     }
     #endif
+}
+
+// MARK: - 每个游戏各自的按键布局
+
+/// 每个游戏一套手柄布局：按键位置、大小、透明度、单发/连发、组合键都跟着游戏走。
+/// 没单独调过的游戏用「默认布局」，也就是设置页里那一套。
+final class PadLayoutStore {
+    static let shared = PadLayoutStore()
+
+    private let layoutsKey = "nes.padLayouts.byGame"
+    private let defaultKey = "nes.padLayouts.default"
+
+    /// 当前正在玩的游戏（用 ROM 的 storedName 当键）；nil 表示不在游戏里，改动写进默认布局。
+    private(set) var activeGameKey: String?
+
+    private var map: [String: PadLayout] = [:]
+    private var storedDefault: PadLayout?
+
+    private init() {
+        if let data = UserDefaults.standard.data(forKey: layoutsKey),
+           let decoded = try? JSONDecoder().decode([String: PadLayout].self, from: data) {
+            map = decoded
+        }
+        if let data = UserDefaults.standard.data(forKey: defaultKey),
+           let decoded = try? JSONDecoder().decode(PadLayout.self, from: data) {
+            storedDefault = decoded
+        }
+    }
+
+    var defaultLayout: PadLayout {
+        storedDefault ?? SettingsStore.shared.settings.layout
+    }
+
+    func hasCustomLayout(forGame key: String) -> Bool { map[key] != nil }
+
+    func layout(forGame key: String) -> PadLayout? { map[key] }
+
+    /// 进游戏时调用：把这个游戏自己的布局交给界面。
+    @discardableResult
+    func activate(gameKey: String) -> PadLayout {
+        activeGameKey = gameKey
+        return map[gameKey] ?? defaultLayout
+    }
+
+    func deactivate() {
+        activeGameKey = nil
+    }
+
+    /// 单独把这个游戏的布局改回默认（不影响别的游戏）。
+    func resetLayout(forGame key: String) {
+        map.removeValue(forKey: key)
+        save()
+    }
+
+    /// 界面里改了布局就调这里：在游戏里写进这个游戏，不在游戏里就更新默认布局。
+    /// 和默认布局一模一样的就不单独存，这样以后改默认布局，没自己调过的游戏会跟着变。
+    func captureActive(_ layout: PadLayout) {
+        if let key = activeGameKey {
+            let encoded = try? JSONEncoder().encode(layout)
+            let defaultEncoded = try? JSONEncoder().encode(defaultLayout)
+            if let encoded, let defaultEncoded, encoded == defaultEncoded {
+                map.removeValue(forKey: key)
+            } else {
+                map[key] = layout
+            }
+        } else {
+            storedDefault = layout
+        }
+        save()
+    }
+
+    private func save() {
+        if let data = try? JSONEncoder().encode(map) {
+            UserDefaults.standard.set(data, forKey: layoutsKey)
+        }
+        if let data = try? JSONEncoder().encode(storedDefault) {
+            UserDefaults.standard.set(data, forKey: defaultKey)
+        }
+    }
+
+    // MARK: 备份用
+
+    func exportData() -> Data? {
+        struct Payload: Codable {
+            var `default`: PadLayout
+            var games: [String: PadLayout]
+        }
+        return try? JSONEncoder().encode(Payload(default: defaultLayout, games: map))
+    }
+
+    @discardableResult
+    func importData(_ data: Data) -> Bool {
+        struct Payload: Codable {
+            var `default`: PadLayout?
+            var games: [String: PadLayout]?
+        }
+        guard let payload = try? JSONDecoder().decode(Payload.self, from: data) else { return false }
+        if let value = payload.default { storedDefault = value }
+        if let games = payload.games { map.merge(games) { _, new in new } }
+        save()
+        return true
+    }
+}
+
+// MARK: - 打 zip（只存不压，够快也够小）
+
+enum ZipWriter {
+    /// 把几个文件打成一个 zip。游戏文件本来就只有几十 KB，不压缩换速度。
+    static func archive(_ files: [(name: String, data: Data)]) -> Data {
+        var output = Data()
+        var directory = Data()
+
+        for file in files {
+            let nameBytes = Array(file.name.utf8)
+            let crc = crc32(file.data)
+            let size = UInt32(file.data.count)
+            let offset = UInt32(output.count)
+
+            output.append(contentsOf: [0x50, 0x4B, 0x03, 0x04])
+            output.appendLE16(20)
+            output.appendLE16(0x0800)          // 文件名按 UTF-8
+            output.appendLE16(0)               // 不压缩
+            output.appendLE16(0)               // 时间
+            output.appendLE16(0x21)            // 日期（1980-01-01）
+            output.appendLE32(crc)
+            output.appendLE32(size)
+            output.appendLE32(size)
+            output.appendLE16(UInt16(nameBytes.count))
+            output.appendLE16(0)
+            output.append(contentsOf: nameBytes)
+            output.append(file.data)
+
+            directory.append(contentsOf: [0x50, 0x4B, 0x01, 0x02])
+            directory.appendLE16(20)           // 创建版本
+            directory.appendLE16(20)           // 需要版本
+            directory.appendLE16(0x0800)
+            directory.appendLE16(0)
+            directory.appendLE16(0)
+            directory.appendLE16(0x21)
+            directory.appendLE32(crc)
+            directory.appendLE32(size)
+            directory.appendLE32(size)
+            directory.appendLE16(UInt16(nameBytes.count))
+            directory.appendLE16(0)
+            directory.appendLE16(0)
+            directory.appendLE16(0)
+            directory.appendLE16(0)
+            directory.appendLE32(0)
+            directory.appendLE32(offset)
+            directory.append(contentsOf: nameBytes)
+        }
+
+        let directoryOffset = UInt32(output.count)
+        output.append(directory)
+        output.append(contentsOf: [0x50, 0x4B, 0x05, 0x06])
+        output.appendLE16(0)
+        output.appendLE16(0)
+        output.appendLE16(UInt16(files.count))
+        output.appendLE16(UInt16(files.count))
+        output.appendLE32(UInt32(directory.count))
+        output.appendLE32(directoryOffset)
+        output.appendLE16(0)
+        return output
+    }
+
+    private static func crc32(_ data: Data) -> UInt32 {
+        var crc: UInt32 = 0xFFFF_FFFF
+        for byte in data {
+            crc ^= UInt32(byte)
+            for _ in 0..<8 {
+                crc = (crc & 1) == 1 ? (crc >> 1) ^ 0xEDB8_8320 : crc >> 1
+            }
+        }
+        return crc ^ 0xFFFF_FFFF
+    }
+}
+
+private extension Data {
+    mutating func appendLE16(_ value: UInt16) {
+        append(contentsOf: [UInt8(value & 0xFF), UInt8((value >> 8) & 0xFF)])
+    }
+
+    mutating func appendLE32(_ value: UInt32) {
+        append(contentsOf: [
+            UInt8(value & 0xFF),
+            UInt8((value >> 8) & 0xFF),
+            UInt8((value >> 16) & 0xFF),
+            UInt8((value >> 24) & 0xFF)
+        ])
+    }
+}
+
+// MARK: - 导出与分享
+
+/// 要分享的文件（sheet(item:) 需要 Identifiable）。
+struct ShareFile: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+enum GameExporter {
+    /// 把游戏 ROM 复制成「游戏名.nes」，放到临时目录准备分享。
+    static func singleFile(for game: LocalGame, romURL: URL) throws -> URL {
+        let data = try Data(contentsOf: romURL)
+        return try temporaryFile(named: safeName(game.title) + ".nes", data: data)
+    }
+
+    /// 把多个游戏打成一个 zip 分享（文件名用显示名，方便在别的设备里认出来）。
+    static func archive(for games: [LocalGame], romURL: (LocalGame) -> URL) throws -> URL {
+        var files: [(name: String, data: Data)] = []
+        var used = Set<String>()
+        for game in games {
+            guard let data = try? Data(contentsOf: romURL(game)) else { continue }
+            var name = safeName(game.title)
+            if used.contains(name.lowercased()) { name += "-" + game.storedName.prefix(4) }
+            used.insert(name.lowercased())
+            files.append((name + ".nes", data))
+        }
+        guard !files.isEmpty else { throw BackupError.emptySelection }
+        let data = ZipWriter.archive(files)
+        let stamp = DateFormatter()
+        stamp.dateFormat = "yyyyMMdd-HHmm"
+        return try temporaryFile(named: "NES游戏-\(stamp.string(from: Date())).zip", data: data)
+    }
+
+    static func temporaryFile(named name: String, data: Data) throws -> URL {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("NESGameExport", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent(name)
+        try? FileManager.default.removeItem(at: url)
+        try data.write(to: url, options: .atomic)
+        return url
+    }
+
+    static func safeName(_ value: String) -> String {
+        let cleaned = value
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? "未命名游戏" : cleaned
+    }
+}
+
+enum BackupError: LocalizedError {
+    case emptySelection
+    case notBackup
+    case writeFailed
+
+    var errorDescription: String? {
+        switch self {
+        case .emptySelection: return "没有可导出的游戏文件。"
+        case .notBackup: return "这不是本 App 的备份文件（需要在设置里「备份」生成的那个 zip）。"
+        case .writeFailed: return "写入失败，可能是本机空间不够。"
+        }
+    }
+}
+
+// MARK: - 备份与恢复
+
+enum BackupService {
+    private static var documentsURL: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    }
+
+    private static var gamesDir: URL {
+        documentsURL.appendingPathComponent("NESGames", isDirectory: true)
+    }
+
+    private static var supportURL: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    }
+
+    private static var savesDir: URL {
+        supportURL.appendingPathComponent("Saves", isDirectory: true)
+    }
+
+    /// 打一个备份包：游戏 ROM + 游戏库索引 + 全部设置 + 每个游戏的按键布局 + 所有存档。
+    static func makeBackup() throws -> URL {
+        var files: [(name: String, data: Data)] = []
+        let manager = FileManager.default
+
+        // 1. 游戏 ROM
+        let roms = (try? manager.contentsOfDirectory(at: gamesDir, includingPropertiesForKeys: nil)) ?? []
+        var gameCount = 0
+        for url in roms where url.pathExtension.lowercased() == "nes" {
+            guard let data = try? Data(contentsOf: url) else { continue }
+            files.append(("games/" + url.lastPathComponent, data))
+            gameCount += 1
+        }
+
+        // 2. 游戏库索引
+        if let data = try? Data(contentsOf: supportURL.appendingPathComponent("nes-library.json")) {
+            files.append(("library.json", data))
+        }
+
+        // 3. 设置
+        if let data = try? JSONEncoder().encode(SettingsStore.shared.settings) {
+            files.append(("settings.json", data))
+        }
+
+        // 4. 每个游戏的按键布局
+        if let data = PadLayoutStore.shared.exportData() {
+            files.append(("layouts.json", data))
+        }
+
+        // 5. 存档（每个游戏一个目录）
+        let saveKeys = (try? manager.contentsOfDirectory(at: savesDir, includingPropertiesForKeys: nil)) ?? []
+        var saveCount = 0
+        for keyDir in saveKeys {
+            let slots = (try? manager.contentsOfDirectory(at: keyDir, includingPropertiesForKeys: nil)) ?? []
+            for slot in slots where slot.pathExtension.lowercased() == "sav" {
+                guard let data = try? Data(contentsOf: slot) else { continue }
+                files.append(("saves/" + keyDir.lastPathComponent + "/" + slot.lastPathComponent, data))
+                saveCount += 1
+            }
+        }
+
+        let stamp = DateFormatter()
+        stamp.dateFormat = "yyyyMMdd-HHmm"
+        let readme = """
+        NES Game 备份
+        备份时间：\(Date())
+        游戏：\(gameCount) 个
+        存档：\(saveCount) 个
+        内容：games/（游戏 ROM）、library.json（游戏库索引）、settings.json（设置）、layouts.json（每个游戏的按键布局）、saves/（存档）
+
+        恢复方法：打开 App → 设置 → 备份与恢复 → 从备份恢复，选中这个 zip。
+        """
+        files.append(("readme.txt", Data(readme.utf8)))
+
+        guard gameCount > 0 || saveCount > 0 else { throw BackupError.emptySelection }
+        let data = ZipWriter.archive(files)
+        return try GameExporter.temporaryFile(named: "NESGame备份-\(stamp.string(from: Date())).zip", data: data)
+    }
+
+    /// 从备份包恢复；只覆盖同名的游戏和存档，不会删掉现在库里多出来的东西。
+    @discardableResult
+    static func restore(from url: URL) throws -> (games: Int, saves: Int) {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+
+        let data = try Data(contentsOf: url)
+        let entries = try ZipReader.entries(in: data)
+        guard entries.contains(where: { $0.name.hasSuffix("readme.txt") || $0.name == "library.json" }) else {
+            throw BackupError.notBackup
+        }
+
+        let manager = FileManager.default
+        try? manager.createDirectory(at: gamesDir, withIntermediateDirectories: true)
+        try? manager.createDirectory(at: savesDir, withIntermediateDirectories: true)
+
+        var games = 0
+        var saves = 0
+        for entry in entries {
+            let name = entry.name
+            if name.hasPrefix("games/") && name.lowercased().hasSuffix(".nes") {
+                let fileName = (name as NSString).lastPathComponent
+                guard !fileName.isEmpty else { continue }
+                try? entry.data.write(to: gamesDir.appendingPathComponent(fileName), options: .atomic)
+                games += 1
+            } else if name.hasPrefix("saves/") && name.lowercased().hasSuffix(".sav") {
+                let parts = name.split(separator: "/").map(String.init)
+                guard parts.count == 3 else { continue }
+                let folder = savesDir.appendingPathComponent(parts[1], isDirectory: true)
+                try? manager.createDirectory(at: folder, withIntermediateDirectories: true)
+                try? entry.data.write(to: folder.appendingPathComponent(parts[2]), options: .atomic)
+                saves += 1
+            } else if name == "library.json" {
+                try? entry.data.write(to: supportURL.appendingPathComponent("nes-library.json"), options: .atomic)
+            } else if name == "settings.json" {
+                if let settings = try? JSONDecoder().decode(AppSettings.self, from: entry.data) {
+                    SettingsStore.shared.replace(with: settings)
+                }
+            } else if name == "layouts.json" {
+                PadLayoutStore.shared.importData(entry.data)
+            }
+        }
+
+        GameLibrary.shared.refresh()
+        return (games, saves)
+    }
+}
+
+// MARK: - 检测更新（读 GitHub Releases）
+
+struct RemoteRelease {
+    let tag: String
+    let notes: String
+    let assetURL: URL
+    let publishedAt: Date
+    let size: Int
+}
+
+enum UpdateChecker {
+    static let repository = "ways0210/NES_game"
+
+    static var currentVersionText: String {
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
+        return "\(version)（build \(build)）"
+    }
+
+    /// 这个 App 的编译时间（= 本机安装的版本时间），用可执行文件时间当参考。
+    static var buildDate: Date? {
+        guard let executable = Bundle.main.executableURL else { return nil }
+        let attributes = try? FileManager.default.attributesOfItem(atPath: executable.path)
+        return attributes?[.modificationDate] as? Date
+    }
+
+    static var buildDateText: String {
+        guard let date = buildDate else { return "未知" }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_Hans_CN")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter.string(from: date)
+    }
+
+    static func fetchLatest() async throws -> RemoteRelease {
+        guard let url = URL(string: "https://api.github.com/repos/\(repository)/releases/latest") else {
+            throw UpdateError.badResponse
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 25
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("NESGame/\(currentVersionText)", forHTTPHeaderField: "User-Agent")
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw UpdateError.badResponse
+        }
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw UpdateError.badResponse
+        }
+        let tag = json["tag_name"] as? String ?? ""
+        let notes = (json["body"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let published = (json["published_at"] as? String).flatMap { ISO8601DateFormatter().date(from: $0) } ?? Date()
+        let assets = json["assets"] as? [[String: Any]] ?? []
+        guard let asset = assets.first(where: { ($0["name"] as? String)?.lowercased().hasSuffix(".ipa") == true })
+                ?? assets.first,
+              let link = asset["browser_download_url"] as? String,
+              let assetURL = URL(string: link) else {
+            throw UpdateError.noAsset
+        }
+        let size = asset["size"] as? Int ?? 0
+        return RemoteRelease(
+            tag: tag,
+            notes: String(notes.prefix(900)),
+            assetURL: assetURL,
+            publishedAt: published,
+            size: size
+        )
+    }
+
+    /// 线上版本比本机装的新吗（发布晚于本机编译时间就算新版本）。
+    static func isNewer(_ release: RemoteRelease) -> Bool {
+        guard let build = buildDate else { return false }
+        return release.publishedAt.timeIntervalSince(build) > 120
+    }
+
+    static func download(_ release: RemoteRelease) async throws -> URL {
+        var request = URLRequest(url: release.assetURL)
+        request.timeoutInterval = 300
+        request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        let (temporary, response) = try await URLSession.shared.download(for: request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            try? FileManager.default.removeItem(at: temporary)
+            throw UpdateError.downloadFailed
+        }
+        let name = "NESGame-\(release.tag).ipa"
+        let target = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        try? FileManager.default.removeItem(at: target)
+        try FileManager.default.moveItem(at: temporary, to: target)
+        return target
+    }
+
+    enum UpdateError: LocalizedError {
+        case badResponse
+        case noAsset
+        case downloadFailed
+
+        var errorDescription: String? {
+            switch self {
+            case .badResponse: return "连不上 GitHub，检查下网络或稍后再试。"
+            case .noAsset: return "这个版本里没找到 ipa 文件。"
+            case .downloadFailed: return "ipa 下载失败，再试一次。"
+            }
+        }
+    }
 }

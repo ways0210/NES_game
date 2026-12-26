@@ -1,5 +1,7 @@
 import SwiftUI
 import Foundation
+import UIKit
+import UniformTypeIdentifiers
 
 // MARK: - 游戏库里的全局设置
 
@@ -9,9 +11,18 @@ struct GlobalSettingsView: View {
     @AppStorage("nes.category.mode") private var categoryMode = "automatic"
     @State private var customGroups = GameGroupStore.groups
     @State private var newGroupName = ""
+    @State private var showingRestorePicker = false
+    @State private var showingUpdate = false
+    @State private var backupWorking = false
+    @State private var shareFile: ShareFile?
+    @State private var backupMessage: String?
+    @State private var pendingRestore: URL?
 
     init() {
-        _settings = State(initialValue: SettingsStore.shared.settings)
+        // 设置页里调的是「默认布局」，各游戏自己调过的布局不受影响。
+        var initial = SettingsStore.shared.settings
+        initial.layout = PadLayoutStore.shared.defaultLayout
+        _settings = State(initialValue: initial)
     }
 
     var body: some View {
@@ -198,18 +209,75 @@ struct GlobalSettingsView: View {
                 }
 
                 Section {
-                    HStack {
-                        Text("版本")
-                        Spacer()
-                        Text("1.1")
-                            .foregroundStyle(.secondary)
+                    Button {
+                        runBackup()
+                    } label: {
+                        HStack {
+                            Label("备份游戏、按键布局和存档", systemImage: "shippingbox")
+                            Spacer()
+                            if backupWorking { ProgressView() }
+                        }
                     }
+                    .disabled(backupWorking)
+
+                    Button {
+                        showingRestorePicker = true
+                    } label: {
+                        Label("从备份恢复", systemImage: "arrow.down.doc")
+                    }
+                } header: {
+                    Text("备份与恢复")
                 } footer: {
-                    Text("本 App 不内置任何游戏 ROM，请只导入自己合法拥有的游戏文件。")
+                    Text("备份会打包所有游戏 ROM、游戏库里的名称与顺序、全部设置、每个游戏的按键布局和所有存档位，存成一个 zip，可以放进「文件」或发给自己。恢复时只覆盖同名的游戏和存档，不会删掉现在库里多出来的游戏。")
+                }
+
+                Section {
+                    Button {
+                        showingUpdate = true
+                    } label: {
+                        HStack {
+                            Label("检测更新", systemImage: "arrow.triangle.2.circlepath")
+                            Spacer()
+                            Text(UpdateChecker.currentVersionText)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                } header: {
+                    Text("版本与更新")
+                } footer: {
+                    Text("本机版本 \(UpdateChecker.currentVersionText)，编译时间 \(UpdateChecker.buildDateText)。检测到新版本可以直接下载 ipa，再用分享面板发给签名工具安装。\n本 App 不内置任何游戏 ROM，请只导入自己合法拥有的游戏文件。")
                 }
             }
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
+            .sheet(item: $shareFile) { file in
+                ShareSheet(items: [file.url])
+            }
+            .sheet(isPresented: $showingUpdate) {
+                UpdateCheckView()
+            }
+            .fileImporter(isPresented: $showingRestorePicker, allowedContentTypes: [.zip, .archive]) { result in
+                switch result {
+                case .success(let url):
+                    pendingRestore = url
+                case .failure:
+                    backupMessage = "没有选中文件。"
+                }
+            }
+            .confirmationDialog("恢复备份会覆盖同名的游戏和存档，确定吗？",
+                                isPresented: Binding(get: { pendingRestore != nil }, set: { if !$0 { pendingRestore = nil } }),
+                                titleVisibility: .visible) {
+                Button("开始恢复", role: .destructive) {
+                    if let url = pendingRestore { runRestore(url) }
+                    pendingRestore = nil
+                }
+                Button("取消", role: .cancel) { pendingRestore = nil }
+            }
+            .alert("备份与恢复", isPresented: Binding(get: { backupMessage != nil }, set: { if !$0 { backupMessage = nil } })) {
+                Button("好", role: .cancel) { backupMessage = nil }
+            } message: {
+                Text(backupMessage ?? "")
+            }
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     if categoryMode == "manual" && !customGroups.isEmpty {
@@ -237,6 +305,41 @@ struct GlobalSettingsView: View {
     private func persist() {
         SettingsStore.shared.replace(with: settings)
     }
+
+    /// 打包备份可能要几秒，放到异步里做，界面上先转圈。
+    private func runBackup() {
+        guard !backupWorking else { return }
+        backupWorking = true
+        Task { @MainActor in
+            defer { backupWorking = false }
+            do {
+                let url = try BackupService.makeBackup()
+                shareFile = ShareFile(url: url)
+            } catch {
+                backupMessage = "备份失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func runRestore(_ url: URL) {
+        do {
+            let result = try BackupService.restore(from: url)
+            backupMessage = "恢复完成：游戏 \(result.games) 个，存档 \(result.saves) 个。回主页就能看到。"
+        } catch {
+            backupMessage = "恢复失败：\(error.localizedDescription)"
+        }
+    }
+}
+
+/// 系统分享面板（把 ipa、备份 zip 发给别的 App，比如签名工具）。
+struct ShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
 
@@ -304,5 +407,139 @@ private struct DiagnosticsHistoryView: View {
         .onAppear {
             report = NESDiagnosticLog.settingsReport
         }
+    }
+}
+
+// MARK: - 检测更新
+
+struct UpdateCheckView: View {
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var release: RemoteRelease?
+    @State private var errorText: String?
+    @State private var isLoading = true
+    @State private var isDownloading = false
+    @State private var progressNote = ""
+    @State private var shareFile: ShareFile?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    HStack {
+                        Text("本机版本")
+                        Spacer()
+                        Text(UpdateChecker.currentVersionText)
+                            .foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        Text("编译时间")
+                        Spacer()
+                        Text(UpdateChecker.buildDateText)
+                            .foregroundStyle(.secondary)
+                    }
+                } footer: {
+                    Text("线上版本来自 GitHub：\(UpdateChecker.repository)")
+                }
+
+                Section {
+                    if isLoading {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("正在连接 GitHub…")
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if let errorText {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label(errorText, systemImage: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                            Button("重新检测") { Task { await check() } }
+                        }
+                    } else if let release {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(release.tag)
+                                .font(.headline)
+                            Text("发布时间 \(publishedText(release.publishedAt))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            if UpdateChecker.isNewer(release) {
+                                Text("有新版本可以装")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.green)
+                            } else {
+                                Text("已经是最新版本")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        if !release.notes.isEmpty {
+                            Text(release.notes)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        Button {
+                            Task { await download(release) }
+                        } label: {
+                            HStack {
+                                if isDownloading { ProgressView() }
+                                else { Image(systemName: "arrow.down.circle.fill") }
+                                Text(isDownloading ? (progressNote.isEmpty ? "正在下载 ipa…" : progressNote) : "下载 ipa 并分享")
+                            }
+                        }
+                        .disabled(isDownloading)
+                    } else {
+                        Text("没有可用的版本信息。")
+                            .foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("线上版本")
+                } footer: {
+                    Text("下载完会弹出系统分享面板，选你的签名工具（例如企业签、轻松签、TrollStore）就能安装。")
+                }
+            }
+            .navigationTitle("检测更新")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+            .task { await check() }
+            .sheet(item: $shareFile) { file in
+                ShareSheet(items: [file.url])
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    private func publishedText(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_Hans_CN")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter.string(from: date)
+    }
+
+    private func check() async {
+        isLoading = true
+        errorText = nil
+        do {
+            release = try await UpdateChecker.fetchLatest()
+        } catch {
+            errorText = error.localizedDescription
+        }
+        isLoading = false
+    }
+
+    private func download(_ release: RemoteRelease) async {
+        isDownloading = true
+        progressNote = release.size > 0 ? "正在下载 ipa（\(release.size / 1024) KB）…" : "正在下载 ipa…"
+        do {
+            let url = try await UpdateChecker.download(release)
+            shareFile = ShareFile(url: url)
+        } catch {
+            errorText = error.localizedDescription
+        }
+        isDownloading = false
+        progressNote = ""
     }
 }

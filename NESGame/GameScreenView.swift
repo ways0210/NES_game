@@ -1123,7 +1123,10 @@ struct GameScreenView: View {
         self.game = game
         self.romURL = romURL
         _runtime = StateObject(wrappedValue: GameRuntime(game: game, romURL: romURL))
-        _settings = State(initialValue: SettingsStore.shared.settings)
+        // 每个游戏一套按键布局：进游戏先把这个游戏自己存过的那套拿过来。
+        var initial = SettingsStore.shared.settings
+        initial.layout = PadLayoutStore.shared.activate(gameKey: game.storedName)
+        _settings = State(initialValue: initial)
     }
 
     var body: some View {
@@ -1182,6 +1185,7 @@ struct GameScreenView: View {
             runtime.saveOnExitIfNeeded()
             runtime.shutdown()
             NESOrientation.set(.portrait)
+            finishLayoutSession()
         }
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .background {
@@ -1309,6 +1313,14 @@ struct GameScreenView: View {
 
     private func persistSettings() {
         SettingsStore.shared.replace(with: settings)
+    }
+
+    /// 退出游戏：这个游戏的布局已经存好了，设置页恢复成默认布局。
+    private func finishLayoutSession() {
+        PadLayoutStore.shared.deactivate()
+        var restored = SettingsStore.shared.settings
+        restored.layout = PadLayoutStore.shared.defaultLayout
+        SettingsStore.shared.replace(with: restored)
     }
 }
 

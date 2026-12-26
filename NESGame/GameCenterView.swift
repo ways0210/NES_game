@@ -46,7 +46,6 @@ enum GameCenterCategory {
 enum GameCenterSource: String, CaseIterable, Identifiable, Hashable {
     case jinyi
     case qingyi
-    case mingman
     case wpw
 
     var id: String { rawValue }
@@ -55,7 +54,6 @@ enum GameCenterSource: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .jinyi: return "精义元游"
         case .qingyi: return "擎亿游戏"
-        case .mingman: return "铭满游戏"
         case .wpw: return "WPW"
         }
     }
@@ -64,7 +62,6 @@ enum GameCenterSource: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .jinyi: return "game.hzjinyiyuan.cn"
         case .qingyi: return "blog.hnqydzkj.cn"
-        case .mingman: return "share.hzmingman.cn"
         case .wpw: return "wpwapp.com"
         }
     }
@@ -76,7 +73,6 @@ enum GameCenterSource: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .jinyi: return 6
         case .qingyi: return 5
-        case .mingman: return 5
         case .wpw: return 0
         }
     }
@@ -84,9 +80,7 @@ enum GameCenterSource: String, CaseIterable, Identifiable, Hashable {
     var isWordPress: Bool { self != .wpw }
 
     /// 站点本身没有下载地址时，界面上直接说明，不让用户白点。
-    var note: String? {
-        self == .mingman ? "该站点目前只有目录、没挂下载地址，想要文件请切到精义元游或擎亿游戏。" : nil
-    }
+    var note: String? { nil }
 }
 
 // MARK: - 数据仓库
@@ -193,9 +187,6 @@ final class GameCenterStore: ObservableObject {
             if let zip = Self.firstArchiveURL(in: html, relativeTo: detail) {
                 return zip
             }
-        }
-        if game.sourceID == GameCenterSource.mingman.rawValue {
-            throw GameCenterError.sourceHasNoDownload
         }
         throw GameCenterError.noDownload
     }
@@ -370,7 +361,6 @@ final class GameCenterStore: ObservableObject {
             let html = try await text(detail)
             if let zip = firstArchiveURL(in: html, relativeTo: detail) { return zip }
         }
-        if game.sourceID == GameCenterSource.mingman.rawValue { throw GameCenterError.sourceHasNoDownload }
         throw GameCenterError.noDownload
     }
 
@@ -708,7 +698,7 @@ struct GameCenterView: View {
                         VStack(spacing: 2) {
                             Text(source.title)
                                 .font(.subheadline.weight(.semibold))
-                            Text(source.note == nil ? "可下载" : "仅目录")
+                            Text("可下载")
                                 .font(.system(size: 10))
                                 .foregroundStyle(.white.opacity(0.6))
                         }
@@ -935,11 +925,6 @@ private struct GameCenterRow: View {
                 .foregroundStyle(.green)
                 .padding(.horizontal, 10).padding(.vertical, 7)
                 .background(Color.green.opacity(0.14), in: Capsule())
-        } else if game.sourceID == GameCenterSource.mingman.rawValue {
-            Text("无下载")
-                .font(.caption)
-                .foregroundStyle(.white.opacity(0.4))
-                .padding(.horizontal, 10).padding(.vertical, 7)
         } else {
             Button {
                 downloads.start(game)
@@ -972,10 +957,6 @@ private struct GameCenterDetailView: View {
                         .font(.footnote).foregroundStyle(.cyan)
                     if !game.summary.isEmpty {
                         Text(game.summary).font(.subheadline).foregroundStyle(.secondary)
-                    }
-                    if game.sourceID == GameCenterSource.mingman.rawValue {
-                        Text("铭满游戏站只挂了目录，没有下载地址。可以关掉窗口，切到「精义元游」或「擎亿游戏」搜同名游戏下载。")
-                            .font(.footnote).foregroundStyle(.orange)
                     }
                     downloadButton
                 }
@@ -1030,18 +1011,18 @@ private struct GameCenterDetailView: View {
                         Text(phase.text)
                     } else {
                         Image(systemName: "arrow.down.circle.fill")
-                        Text(game.sourceID == GameCenterSource.mingman.rawValue ? "这个站没有下载" : "下载并自动导入")
+                        Text("下载并自动导入")
                     }
                 }
                 .font(.headline)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 14)
-                .background(game.sourceID == GameCenterSource.mingman.rawValue ? Color.gray : Color.blue,
+                .background(Color.blue,
                             in: RoundedRectangle(cornerRadius: 14))
                 .foregroundStyle(.white)
             }
             .buttonStyle(.plain)
-            .disabled((phase?.isActive ?? false) || game.sourceID == GameCenterSource.mingman.rawValue)
+            .disabled(phase?.isActive ?? false)
         }
     }
 

@@ -497,6 +497,7 @@ struct GameLibraryView: View {
     @State private var groupRefreshToken = 0
     @State private var directorySelection = "全部"
     @State private var showingGameCenter = false
+    @State private var shareFile: ShareFile?
 
     @AppStorage("nes.gameLibrary.columns") private var columnCount = 2
     @AppStorage("nes.category.mode") private var categoryMode = "automatic"
@@ -590,6 +591,23 @@ struct GameLibraryView: View {
         searchText = ""
     }
 
+    private func exportGame(_ game: LocalGame) {
+        do {
+            shareFile = ShareFile(url: try GameExporter.singleFile(for: game, romURL: library.romURL(for: game)))
+        } catch {
+            showImportToast("导出失败：\(error.localizedDescription)")
+        }
+    }
+
+    private func exportAllGames() {
+        do {
+            let url = try GameExporter.archive(for: library.games) { library.romURL(for: $0) }
+            shareFile = ShareFile(url: url)
+        } catch {
+            showImportToast("导出失败：\(error.localizedDescription)")
+        }
+    }
+
     private func showImportToast(_ text: String) {
         withAnimation(.easeInOut(duration: 0.15)) { importToast = text }
         Task {
@@ -673,6 +691,13 @@ struct GameLibraryView: View {
                             Button { showingGameCenter = true } label: {
                                 Label("在线游戏中心", systemImage: "globe")
                             }
+                            Divider()
+                            Button {
+                                exportAllGames()
+                            } label: {
+                                Label("导出全部游戏（打包 zip）", systemImage: "square.and.arrow.up.on.square")
+                            }
+                            .disabled(library.games.isEmpty)
                         } label: {
                             Label(directorySelection == "全部" ? "目录" : directorySelection,
                                   systemImage: "line.3.horizontal")
@@ -788,6 +813,19 @@ struct GameLibraryView: View {
                                         } label: {
                                             Label("自定义名称", systemImage: "pencil")
                                         }
+                                        Button {
+                                            exportGame(game)
+                                        } label: {
+                                            Label("导出游戏", systemImage: "square.and.arrow.up")
+                                        }
+                                        if PadLayoutStore.shared.hasCustomLayout(forGame: game.storedName) {
+                                            Button {
+                                                PadLayoutStore.shared.resetLayout(forGame: game.storedName)
+                                                showImportToast("「\(game.title)」的按键布局已恢复默认")
+                                            } label: {
+                                                Label("按键布局恢复默认", systemImage: "arrow.counterclockwise")
+                                            }
+                                        }
                                         if categoryMode == "manual" {
                                             Menu {
                                                 Button("移出分组") { GameGroupStore.assign(game, to: nil); groupRefreshToken += 1 }
@@ -838,6 +876,9 @@ struct GameLibraryView: View {
             }
             .sheet(isPresented: $showingGameCenter) {
                 GameCenterView()
+            }
+            .sheet(item: $shareFile) { file in
+                ShareSheet(items: [file.url])
             }
             .sheet(item: $renamingGame) { game in
                 RenameGameSheet(game: game) { newTitle in
