@@ -742,6 +742,8 @@ struct LayoutPanelView: View {
     @State private var showCombos = false
     @State private var collapsed = false
     @State private var comboDragOrigin: [UUID: CGPoint] = [:]
+    /// 隐藏顶部工具条和调节卡，整块屏幕都能拖（按键被压在工具条下面时用）。
+    @State private var chromeHidden = false
 
     private var layout: PadLayout {
         get { settings.layout }
@@ -763,15 +765,45 @@ struct LayoutPanelView: View {
 
                 editLayer(canvas: proxy.size)
 
-                VStack(spacing: 0) {
-                    topBar
-                    adjustmentCard
-                    Spacer()
-                    Text("调节条放上面了，下面的按键都能直接拖着调")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.white.opacity(0.45))
-                        .padding(.bottom, 8)
-                        .allowsHitTesting(false)
+                if chromeHidden {
+                    VStack {
+                        HStack {
+                            Spacer()
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.18)) { chromeHidden = false }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "slider.horizontal.3")
+                                    Text("显示工具条")
+                                }
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(.black.opacity(0.55), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        Spacer()
+                        Text("工具条已隐藏，任何按键都能直接拖着调")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.white.opacity(0.4))
+                            .padding(.bottom, 8)
+                            .allowsHitTesting(false)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.top, 10)
+                } else {
+                    VStack(spacing: 0) {
+                        topBar
+                        adjustmentCard
+                        Spacer()
+                        Text("拖不动的按键，先点右上「隐藏」把工具条收起来，再拖")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.white.opacity(0.45))
+                            .padding(.bottom, 8)
+                            .allowsHitTesting(false)
+                    }
                 }
             }
         }
@@ -779,6 +811,17 @@ struct LayoutPanelView: View {
         .sheet(isPresented: $showCombos) {
             ComboEditorView(settings: $settings) { onChange() }
         }
+        .onAppear { moveCombosOutOfChrome() }
+    }
+
+    /// 组合键以前默认生成在屏幕上方，被工具条压住就拖不出来；打开面板时先把它们挪到空位。
+    private func moveCombosOutOfChrome() {
+        var changed = false
+        for index in settings.layout.combos.indices where settings.layout.combos[index].y < 0.42 {
+            settings.layout.combos[index].y = min(0.5 + Double(index) * 0.12, 0.9)
+            changed = true
+        }
+        if changed { onChange() }
     }
 
     // MARK: 顶部工具条
@@ -819,6 +862,18 @@ struct LayoutPanelView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 .background(.white.opacity(0.14), in: Capsule())
+
+            Button {
+                withAnimation(.easeInOut(duration: 0.18)) { chromeHidden = true }
+            } label: {
+                Label("隐藏", systemImage: "eye.slash")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(.white.opacity(0.14), in: Capsule())
+            }
+            .buttonStyle(.plain)
 
             Spacer()
         }
@@ -1266,7 +1321,12 @@ struct ComboEditorView: View {
 
     private func addCombo() {
         let index = settings.layout.combos.count + 1
-        settings.layout.combos.append(ComboConfig(name: "组合\(index)"))
+        var combo = ComboConfig(name: "组合\(index)")
+        // 新建的组合键放在屏幕中下部并逐个错开，别堆到顶部工具条底下拖不出来。
+        let step = Double(settings.layout.combos.count % 4)
+        combo.x = min(0.42 + step * 0.06, 0.9)
+        combo.y = min(0.52 + step * 0.12, 0.9)
+        settings.layout.combos.append(combo)
         onChange()
     }
 

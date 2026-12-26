@@ -226,7 +226,7 @@ struct ComboConfig: Codable, Identifiable {
         name: String = "组合键",
         keys: [PadKey] = [.a, .b],
         x: Double = 0.5,
-        y: Double = 0.2,
+        y: Double = 0.55,
         scale: Double = 0.9,
         visible: Bool = true,
         turbo: Bool = false
