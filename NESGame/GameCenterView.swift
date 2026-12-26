@@ -1,5 +1,6 @@
 import SwiftUI
 import Foundation
+import UIKit
 
 // MARK: - 在线 FC 游戏中心（数据来自几个 FC 游戏站，只取游戏数据）
 
@@ -98,7 +99,7 @@ final class GameCenterStore: ObservableObject {
     @Published private(set) var errorMessage: String?
     @Published private(set) var hasMore = false
     @Published private(set) var keyword = ""
-    @Published private(set) var importedIDs = Set<String>()
+    @Published private(set) var importedIDs = GameCenterImportedIDs.all()
     @Published private(set) var downloadingIDs = Set<String>()
     @Published var source: GameCenterSource = .jinyi
 
@@ -333,6 +334,46 @@ final class GameCenterStore: ObservableObject {
         return request
     }
 
+    /// 从本地记录同步「已导入」标记：下载在下载中心里跑，这里只负责界面状态。
+    func syncImported() {
+        let saved = GameCenterImportedIDs.all()
+        if saved != importedIDs { importedIDs = saved }
+    }
+
+    func markImported(_ id: String) {
+        GameCenterImportedIDs.mark(id)
+        syncImported()
+    }
+
+    // MARK: 静态抓取（下载中心直接用，和界面开不开无关）
+
+    static func request(_ url: URL, timeout: TimeInterval) -> URLRequest {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = timeout
+        request.setValue("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+                         forHTTPHeaderField: "User-Agent")
+        request.setValue("zh-CN,zh;q=0.9", forHTTPHeaderField: "Accept-Language")
+        return request
+    }
+
+    static func text(_ url: URL) async throws -> String {
+        let (data, response) = try await URLSession.shared.data(for: request(url, timeout: 25))
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw GameCenterError.invalidResponse
+        }
+        return String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
+    }
+
+    static func zipURL(for game: RemoteNESGame) async throws -> URL {
+        if let direct = game.directZipURL, isAllowedArchive(direct) { return direct }
+        if let detail = game.detailURL {
+            let html = try await text(detail)
+            if let zip = firstArchiveURL(in: html, relativeTo: detail) { return zip }
+        }
+        if game.sourceID == GameCenterSource.mingman.rawValue { throw GameCenterError.sourceHasNoDownload }
+        throw GameCenterError.noDownload
+    }
+
     static func isAllowedArchive(_ url: URL) -> Bool {
         guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return false }
         return host == "cdndl.develops.cc"
@@ -373,6 +414,154 @@ final class GameCenterStore: ObservableObject {
             case .noDownload: return "这个游戏没有找到可用的下载地址。"
             case .sourceHasNoDownload: return "铭满游戏站只挂了目录，没有下载地址；请到精义元游或擎亿游戏下载同名游戏。"
             }
+        }
+    }
+}
+
+// MARK: - 已导入记录（按站点条目 id 记，重启 App 也不会重复显示「下载」）
+
+enum GameCenterImportedIDs {
+    private static let key = "gameCenter.importedIDs"
+
+    static func all() -> Set<String> {
+        Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
+    }
+
+    static func mark(_ id: String) {
+        var saved = all()
+        saved.insert(id)
+        UserDefaults.standard.set(Array(saved), forKey: key)
+    }
+}
+
+// MARK: - 下载中心（进度、结果、失败原因都留在这，界面关了也不丢）
+
+@MainActor
+final class GameDownloadCenter: ObservableObject {
+    static let shared = GameDownloadCenter()
+
+    struct Item: Identifiable {
+        enum Phase: Equatable {
+            case resolving
+            case downloading
+            case importing
+            case done(count: Int)
+            case failed(String)
+
+            var isActive: Bool {
+                switch self {
+                case .resolving, .downloading, .importing: return true
+                case .done, .failed: return false
+                }
+            }
+
+            var text: String {
+                switch self {
+                case .resolving: return "正在找下载地址…"
+                case .downloading: return "正在下载压缩包…"
+                case .importing: return "正在解包导入…"
+                case .done(let count): return count > 1 ? "已导入 \(count) 个游戏" : "已导入，回主页就能看到"
+                case .failed(let reason): return reason
+                }
+            }
+        }
+
+        let id = UUID()
+        let game: RemoteNESGame
+        var phase: Phase
+        let startedAt = Date()
+    }
+
+    @Published private(set) var items: [Item] = []
+    @Published private(set) var banner: String?
+    @Published private(set) var bannerIsError = false
+
+    private var bannerTask: Task<Void, Never>?
+
+    var activeCount: Int { items.filter { $0.phase.isActive }.count }
+
+    func phase(for gameID: String) -> Item.Phase? {
+        items.first { $0.game.id == gameID }?.phase
+    }
+
+    func isActive(_ gameID: String) -> Bool {
+        phase(for: gameID)?.isActive ?? false
+    }
+
+    /// 开始下载；同一个游戏已经在下一遍就不再重复排队。
+    func start(_ game: RemoteNESGame) {
+        guard !isActive(game.id) else { return }
+        items.removeAll { $0.game.id == game.id && !$0.phase.isActive }
+        let item = Item(game: game, phase: .resolving)
+        items.insert(item, at: 0)
+        Task { await run(itemID: item.id) }
+    }
+
+    func retry(_ item: Item) {
+        start(item.game)
+    }
+
+    func remove(_ item: Item) {
+        items.removeAll { $0.id == item.id }
+    }
+
+    func clearFinished() {
+        items.removeAll { !$0.phase.isActive }
+    }
+
+    private func update(_ id: UUID, _ phase: Item.Phase) {
+        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+        items[index].phase = phase
+    }
+
+    private func run(itemID: UUID) async {
+        guard let game = items.first(where: { $0.id == itemID })?.game else { return }
+        do {
+            let zipURL = try await GameCenterStore.zipURL(for: game)
+            update(itemID, .downloading)
+
+            let (temporaryURL, response) = try await URLSession.shared.download(
+                for: GameCenterStore.request(zipURL, timeout: 180)
+            )
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                try? FileManager.default.removeItem(at: temporaryURL)
+                throw GameCenterStore.GameCenterError.downloadFailed
+            }
+
+            update(itemID, .importing)
+            let archiveURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("NESGame-\(UUID().uuidString).zip")
+            try? FileManager.default.removeItem(at: archiveURL)
+            try FileManager.default.moveItem(at: temporaryURL, to: archiveURL)
+            defer { try? FileManager.default.removeItem(at: archiveURL) }
+
+            let count = try GameLibrary.shared.importFile(from: archiveURL, titleHint: game.title)
+            guard count > 0 else { throw GameCenterStore.GameCenterError.noROM }
+            GameCenterImportedIDs.mark(game.id)
+            update(itemID, .done(count: count))
+            showBanner("已导入《\(game.title)》\(count > 1 ? "（共 \(count) 个游戏）" : "")，回主页就能看到")
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        } catch {
+            let reason = Self.reasonText(error)
+            update(itemID, .failed(reason))
+            showBanner("《\(game.title)》下载失败：\(reason)", isError: true)
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+        }
+    }
+
+    private static func reasonText(_ error: Error) -> String {
+        if let description = (error as? LocalizedError)?.errorDescription { return description }
+        return error.localizedDescription
+    }
+
+    private func showBanner(_ text: String, isError: Bool = false) {
+        banner = text
+        bannerIsError = isError
+        bannerTask?.cancel()
+        bannerTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.banner = nil
         }
     }
 }
@@ -418,10 +607,11 @@ private enum HTMLText {
 struct GameCenterView: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var store = GameCenterStore()
+    @ObservedObject private var downloads = GameDownloadCenter.shared
     @State private var searchText = ""
     @State private var selectedCategory = "全部"
-    @State private var message: String?
     @State private var selectedGame: RemoteNESGame?
+    @State private var showingDownloads = false
 
     private var visibleGames: [RemoteNESGame] {
         store.games.filter { selectedCategory == "全部" || $0.category == selectedCategory }
@@ -450,20 +640,60 @@ struct GameCenterView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
                 }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showingDownloads = true } label: {
+                        ZStack(alignment: .topTrailing) {
+                            Image(systemName: "arrow.down.circle")
+                                .font(.title3)
+                            if downloads.activeCount > 0 {
+                                Text("\(downloads.activeCount)")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .frame(minWidth: 15, minHeight: 15)
+                                    .background(Color.red, in: Circle())
+                                    .offset(x: 8, y: -8)
+                            }
+                        }
+                        .frame(width: 30, height: 26)
+                    }
+                    .accessibilityLabel("下载管理")
+                }
             }
+            .overlay(alignment: .top) {
+                if let text = downloads.banner {
+                    HStack(spacing: 8) {
+                        Image(systemName: downloads.bannerIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                        Text(text)
+                            .font(.footnote.weight(.semibold))
+                            .lineLimit(3)
+                            .multilineTextAlignment(.leading)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(downloads.bannerIsError ? Color.red.opacity(0.94) : Color.green.opacity(0.94),
+                                in: RoundedRectangle(cornerRadius: 14))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 8)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
+            .animation(.spring(response: 0.34, dampingFraction: 0.82), value: downloads.banner)
             .task { await store.reload() }
             .onChange(of: store.source) { _, _ in
                 selectedCategory = "全部"
                 Task { await store.reload(keyword: store.supportsServerSearch ? searchText : "") }
             }
             .sheet(item: $selectedGame) { game in
-                GameCenterDetailView(game: game, store: store) { text in message = text }
+                GameCenterDetailView(game: game, store: store)
             }
-            .alert("游戏中心", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
-                Button("好", role: .cancel) { message = nil }
-            } message: {
-                Text(message ?? "")
+            .sheet(isPresented: $showingDownloads) {
+                GameDownloadManagerView()
             }
+            .onReceive(downloads.$items) { _ in
+                store.syncImported()
+            }
+            .onAppear { store.syncImported() }
         }
         .preferredColorScheme(.dark)
     }
@@ -580,9 +810,7 @@ struct GameCenterView: View {
         } else {
             List {
                 ForEach(visibleGames) { game in
-                    GameCenterRow(game: game, store: store, onTap: { selectedGame = game }) { text in
-                        message = text
-                    }
+                    GameCenterRow(game: game, store: store, onTap: { selectedGame = game })
                     .listRowBackground(Color.white.opacity(0.05))
                     .listRowSeparator(.hidden)
                     .onAppear { store.loadMoreIfNeeded(after: game) }
@@ -615,11 +843,16 @@ struct GameCenterView: View {
 private struct GameCenterRow: View {
     let game: RemoteNESGame
     @ObservedObject var store: GameCenterStore
+    @ObservedObject private var downloads = GameDownloadCenter.shared
     let onTap: () -> Void
-    let onMessage: (String) -> Void
 
-    private var isDownloading: Bool { store.downloadingIDs.contains(game.id) }
-    private var isImported: Bool { store.importedIDs.contains(game.id) }
+    private var phase: GameDownloadCenter.Item.Phase? { downloads.phase(for: game.id) }
+    private var isDownloading: Bool { phase?.isActive ?? false }
+    private var isImported: Bool { store.importedIDs.contains(game.id) || bestDoneCount > 0 }
+    private var bestDoneCount: Int {
+        if case .done(let count)? = phase { return count }
+        return 0
+    }
 
     var body: some View {
         Button(action: onTap) {
@@ -676,14 +909,32 @@ private struct GameCenterRow: View {
 
     @ViewBuilder
     private var downloadButton: some View {
-        if isImported {
-            Label("已导入", systemImage: "checkmark.circle.fill")
+        if isDownloading {
+            HStack(spacing: 6) {
+                ProgressView().scaleEffect(0.7)
+                Text(phase?.text ?? "处理中…")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.white.opacity(0.75))
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: 96, alignment: .trailing)
+        } else if let phase, case .failed = phase {
+            Button {
+                downloads.start(game)
+            } label: {
+                Label("重试", systemImage: "arrow.clockwise")
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 10).padding(.vertical, 7)
+                    .background(Color.orange.opacity(0.9), in: Capsule())
+                    .foregroundStyle(.white)
+            }
+            .buttonStyle(.plain)
+        } else if isImported {
+            Label(bestDoneCount > 1 ? "已导入 \(bestDoneCount)" : "已导入", systemImage: "checkmark.circle.fill")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.green)
                 .padding(.horizontal, 10).padding(.vertical, 7)
                 .background(Color.green.opacity(0.14), in: Capsule())
-        } else if isDownloading {
-            ProgressView().scaleEffect(0.8).frame(width: 60)
         } else if game.sourceID == GameCenterSource.mingman.rawValue {
             Text("无下载")
                 .font(.caption)
@@ -691,15 +942,7 @@ private struct GameCenterRow: View {
                 .padding(.horizontal, 10).padding(.vertical, 7)
         } else {
             Button {
-                onMessage("正在下载「\(game.title)」…")
-                Task {
-                    do {
-                        let count = try await store.download(game, library: GameLibrary.shared)
-                        onMessage("已下载并自动导入 \(count) 个游戏，回到主页就能看到。")
-                    } catch {
-                        onMessage("下载失败：\(error.localizedDescription)")
-                    }
-                }
+                downloads.start(game)
             } label: {
                 Label("下载", systemImage: "arrow.down.circle.fill")
                     .font(.caption.weight(.semibold))
@@ -715,11 +958,9 @@ private struct GameCenterRow: View {
 private struct GameCenterDetailView: View {
     let game: RemoteNESGame
     @ObservedObject var store: GameCenterStore
-    let onMessage: (String) -> Void
+    @ObservedObject private var downloads = GameDownloadCenter.shared
 
     @Environment(\.dismiss) private var dismiss
-    @State private var isDownloading = false
-    @State private var localMessage: String?
 
     var body: some View {
         NavigationStack {
@@ -746,11 +987,7 @@ private struct GameCenterDetailView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
             }
-            .alert("游戏中心", isPresented: Binding(get: { localMessage != nil }, set: { if !$0 { localMessage = nil } })) {
-                Button("好", role: .cancel) { localMessage = nil }
-            } message: {
-                Text(localMessage ?? "")
-            }
+
         }
     }
 
@@ -774,7 +1011,8 @@ private struct GameCenterDetailView: View {
 
     @ViewBuilder
     private var downloadButton: some View {
-        if store.importedIDs.contains(game.id) {
+        let phase = downloads.phase(for: game.id)
+        if store.importedIDs.contains(game.id) || isDone(phase) {
             Label("已导入到主页", systemImage: "checkmark.circle.fill")
                 .font(.headline)
                 .frame(maxWidth: .infinity)
@@ -783,21 +1021,17 @@ private struct GameCenterDetailView: View {
                 .foregroundStyle(.green)
         } else {
             Button {
-                isDownloading = true
-                Task {
-                    do {
-                        let count = try await store.download(game, library: GameLibrary.shared)
-                        localMessage = "已下载并自动导入 \(count) 个游戏，回到主页就能看到。"
-                    } catch {
-                        localMessage = "下载失败：\(error.localizedDescription)"
-                    }
-                    isDownloading = false
-                }
+                downloads.start(game)
+                dismiss()
             } label: {
                 HStack {
-                    if isDownloading { ProgressView().tint(.white) }
-                    else { Image(systemName: "arrow.down.circle.fill") }
-                    Text(isDownloading ? "正在下载并导入…" : "下载并自动导入")
+                    if let phase, phase.isActive {
+                        ProgressView().tint(.white)
+                        Text(phase.text)
+                    } else {
+                        Image(systemName: "arrow.down.circle.fill")
+                        Text(game.sourceID == GameCenterSource.mingman.rawValue ? "这个站没有下载" : "下载并自动导入")
+                    }
                 }
                 .font(.headline)
                 .frame(maxWidth: .infinity)
@@ -807,7 +1041,127 @@ private struct GameCenterDetailView: View {
                 .foregroundStyle(.white)
             }
             .buttonStyle(.plain)
-            .disabled(isDownloading || game.sourceID == GameCenterSource.mingman.rawValue)
+            .disabled((phase?.isActive ?? false) || game.sourceID == GameCenterSource.mingman.rawValue)
+        }
+    }
+
+    private func isDone(_ phase: GameDownloadCenter.Item.Phase?) -> Bool {
+        if case .done = phase { return true }
+        return false
+    }
+}
+
+// MARK: - 下载管理
+
+struct GameDownloadManagerView: View {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var downloads = GameDownloadCenter.shared
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Color(red: 0.07, green: 0.09, blue: 0.14).ignoresSafeArea()
+
+                if downloads.items.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: "arrow.down.circle")
+                            .font(.system(size: 44))
+                            .foregroundStyle(.white.opacity(0.35))
+                        Text("还没有下载记录")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.8))
+                        Text("在列表里点「下载」，这里会显示进度和结果。")
+                            .font(.footnote)
+                            .foregroundStyle(.white.opacity(0.5))
+                    }
+                } else {
+                    List {
+                        ForEach(downloads.items) { item in
+                            row(item)
+                                .listRowBackground(Color.white.opacity(0.05))
+                                .listRowSeparator(.hidden)
+                        }
+                        Text("下载的压缩包会自动解成 .nes 存进游戏库，回主页就能看到。")
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.45))
+                            .listRowBackground(Color.clear)
+                    }
+                    .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
+                }
+            }
+            .navigationTitle("下载管理")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("清除已完成") { downloads.clearFinished() }
+                        .disabled(!downloads.items.contains { !$0.phase.isActive })
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    @ViewBuilder
+    private func row(_ item: GameDownloadCenter.Item) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            icon(for: item.phase)
+                .frame(width: 24)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.game.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+                Text(item.phase.text)
+                    .font(.caption)
+                    .foregroundStyle(color(for: item.phase))
+                    .lineLimit(3)
+                Text(item.game.sourceName)
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.4))
+            }
+
+            Spacer(minLength: 4)
+
+            if case .failed = item.phase {
+                Button("重试") { downloads.retry(item) }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.borderedProminent)
+                    .tint(.orange)
+            } else if !item.phase.isActive {
+                Button {
+                    downloads.remove(item)
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.white.opacity(0.4))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    @ViewBuilder
+    private func icon(for phase: GameDownloadCenter.Item.Phase) -> some View {
+        switch phase {
+        case .resolving, .downloading, .importing:
+            ProgressView().scaleEffect(0.8)
+        case .done:
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+        case .failed:
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+        }
+    }
+
+    private func color(for phase: GameDownloadCenter.Item.Phase) -> Color {
+        switch phase {
+        case .done: return .green
+        case .failed: return .orange
+        default: return .white.opacity(0.7)
         }
     }
 }

@@ -1249,8 +1249,25 @@ enum ZipReader {
     }
 
     /// 取出压缩包里所有 .nes 文件。
+    /// 很多下载站的包是「外层 zip 里再套一个 zip」，所以这里会往里再翻一层，最多翻三层。
     static func nesFiles(in data: Data) throws -> [Entry] {
-        try entries(in: data).filter { $0.name.lowercased().hasSuffix(".nes") }
+        try nesFiles(in: data, depth: 0)
+    }
+
+    private static func nesFiles(in data: Data, depth: Int) throws -> [Entry] {
+        let top = try entries(in: data)
+        let direct = top.filter { $0.name.lowercased().hasSuffix(".nes") }
+        if !direct.isEmpty { return direct }
+        guard depth < 3 else { return direct }
+
+        var nested: [Entry] = []
+        for entry in top where entry.name.lowercased().hasSuffix(".zip") {
+            if let inner = try? nesFiles(in: entry.data, depth: depth + 1) {
+                // 内层文件名带上外层目录名，避免同名互相覆盖显示。
+                nested.append(contentsOf: inner)
+            }
+        }
+        return nested
     }
 
     static func entries(in data: Data) throws -> [Entry] {

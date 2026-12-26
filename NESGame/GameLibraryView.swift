@@ -69,17 +69,18 @@ final class GameLibrary: ObservableObject {
     /// 导入一个文件：.nes 直接收，.zip 解压后把里面的 .nes 全部收进来。
     /// - Returns: 实际导入的游戏数量。
     @discardableResult
-    func importFile(from source: URL) throws -> Int {
+    func importFile(from source: URL, titleHint: String? = nil) throws -> Int {
         let accessed = source.startAccessingSecurityScopedResource()
         defer { if accessed { source.stopAccessingSecurityScopedResource() } }
 
         switch source.pathExtension.lowercased() {
         case "nes":
             let data = try Data(contentsOf: source)
+            let hint = titleHint?.trimmingCharacters(in: .whitespacesAndNewlines)
             try importROMData(
                 data,
                 originalName: source.lastPathComponent,
-                title: source.deletingPathExtension().lastPathComponent
+                title: (hint?.isEmpty == false) ? hint! : source.deletingPathExtension().lastPathComponent
             )
             return 1
 
@@ -87,10 +88,21 @@ final class GameLibrary: ObservableObject {
             let data = try Data(contentsOf: source)
             let entries = try ZipReader.nesFiles(in: data)
             guard !entries.isEmpty else { throw ImportError.emptyArchive }
+            // 站点的包常见是压缩包里再套压缩包，里面的 .nes 文件名还是拼音；
+            // 在线下载时用游戏的中文名当标题，一个包里多个文件才加序号。
+            let hint = titleHint?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             var imported = 0
-            for entry in entries {
+            for (index, entry) in entries.enumerated() {
                 let fileName = (entry.name as NSString).lastPathComponent
-                let title = (fileName as NSString).deletingPathExtension
+                let fallback = (fileName as NSString).deletingPathExtension
+                let title: String
+                if hint.isEmpty {
+                    title = fallback
+                } else if entries.count == 1 {
+                    title = hint
+                } else {
+                    title = "\(hint) \(index + 1)"
+                }
                 do {
                     try importROMData(entry.data, originalName: fileName, title: title)
                     imported += 1
@@ -218,7 +230,7 @@ final class GameLibrary: ObservableObject {
             switch self {
             case .unsupportedFile: return "只支持 .nes 文件和 .zip 压缩包。"
             case .invalidROM: return "文件不是有效的 iNES ROM，或文件已损坏。"
-            case .emptyArchive: return "这个压缩包里没有找到 .nes 游戏。"
+            case .emptyArchive: return "这个压缩包里没有找到 .nes 游戏（有些站用的是 .7z、.rar 或加密包，暂不支持）。"
             }
         }
     }
