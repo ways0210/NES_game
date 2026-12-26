@@ -101,7 +101,8 @@ final class GameCenterStore: ObservableObject {
     private var page = 1
     private var categoryIDs: [GameCenterSource: Int] = [:]
 
-    var supportsServerSearch: Bool { source.isWordPress }
+    /// 三个 WordPress 站和 WPW 现在都能在站点里搜。
+    var supportsServerSearch: Bool { true }
 
     // MARK: 目录
 
@@ -187,6 +188,9 @@ final class GameCenterStore: ObservableObject {
             if let zip = Self.firstArchiveURL(in: html, relativeTo: detail) {
                 return zip
             }
+            if html.range(of: #"\.(rar|7z)"#, options: [.regularExpression, .caseInsensitive]) != nil {
+                throw GameCenterError.unsupportedArchive
+            }
         }
         throw GameCenterError.noDownload
     }
@@ -202,7 +206,7 @@ final class GameCenterStore: ObservableObject {
         if source.isWordPress {
             return try await fetchWordPressPage(source, page: page, keyword: keyword)
         }
-        return try await fetchWPWPage(page: page)
+        return try await fetchWPWPage(page: page, keyword: keyword)
     }
 
     private func fetchWordPressPage(_ source: GameCenterSource, page: Int, keyword: String) async throws -> PageResult {
@@ -250,7 +254,40 @@ final class GameCenterStore: ObservableObject {
         return PageResult(items: games, hasMore: page < totalPages)
     }
 
-    private func fetchWPWPage(page: Int) async throws -> PageResult {
+    private func fetchWPWPage(page: Int, keyword: String) async throws -> PageResult {
+        // 关键词搜索走站内的 e/search（会 302 到结果页，URLSession 自己跟）
+        if !keyword.isEmpty {
+            let encoded = keyword.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? keyword
+            guard let searchURL = URL(string: "https://wpwapp.com/e/search/index.php?keyboard=\(encoded)") else {
+                throw GameCenterError.invalidResponse
+            }
+            let html = try await fetchText(searchURL)
+            let pattern = #"href\s*=\s*["']/fc/(\d+)\.html["'][^>]*rel\s*=\s*["']title["'][^>]*>(.*?)</a>"#
+            let matches = HTMLText.allCaptures(pattern: pattern, in: html, options: [.caseInsensitive, .dotMatchesLineSeparators])
+            var games: [RemoteNESGame] = []
+            var seen = Set<String>()
+            for match in matches where match.count >= 2 {
+                let number = match[0]
+                let title = HTMLText.clean(match[1])
+                guard !title.isEmpty else { continue }
+                let id = "wpw-\(number)"
+                guard !seen.contains(id) else { continue }
+                seen.insert(id)
+                guard let detail = URL(string: "https://wpwapp.com/fc/\(number).html") else { continue }
+                games.append(RemoteNESGame(
+                    id: id,
+                    title: title,
+                    detailURL: detail,
+                    directZipURL: nil,
+                    sourceID: GameCenterSource.wpw.rawValue,
+                    sourceName: GameCenterSource.wpw.title,
+                    summary: "",
+                    iconURL: nil
+                ))
+            }
+            return PageResult(items: games, hasMore: false)
+        }
+
         let url = page <= 1
             ? URL(string: "https://wpwapp.com/fc/")!
             : URL(string: "https://wpwapp.com/fc/index_\(page).html")!
@@ -360,32 +397,35 @@ final class GameCenterStore: ObservableObject {
         if let detail = game.detailURL {
             let html = try await text(detail)
             if let zip = firstArchiveURL(in: html, relativeTo: detail) { return zip }
+            if html.range(of: #"\.(rar|7z)"#, options: [.regularExpression, .caseInsensitive]) != nil {
+                throw GameCenterError.unsupportedArchive
+            }
         }
         throw GameCenterError.noDownload
     }
 
+    /// 站点用的 CDN 会换，只要是个 .zip 链接就认；http 的先换成 https 试，实在不行再用原链接。
     static func isAllowedArchive(_ url: URL) -> Bool {
-        guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return false }
-        return host == "cdndl.develops.cc"
-            || host.hasSuffix(".develops.cc")
-            || host == "develops.cc"
-            || host == "wpwapp.com"
-            || host.hasSuffix(".myyx618.com")
+        guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else { return false }
+        guard url.host?.isEmpty == false else { return false }
+        return url.path.lowercased().hasSuffix(".zip")
     }
 
     static func firstArchiveURL(in html: String, relativeTo base: URL) -> URL? {
         let pattern = #"https?://[^"'\s<>]+\.zip"#
         guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
         let range = NSRange(html.startIndex..., in: html)
+        var httpFallback: URL?
         for match in regex.matches(in: html, range: range) {
             guard let matchRange = Range(match.range, in: html) else { continue }
             let string = String(html[matchRange])
-            if let url = URL(string: string), isAllowedArchive(url) {
-                return url
-            }
+            guard let url = URL(string: string), isAllowedArchive(url) else { continue }
+            if url.scheme?.lowercased() == "https" { return url }
+            if httpFallback == nil { httpFallback = url }
         }
-        return nil
+        return httpFallback
     }
+
 
     enum GameCenterError: LocalizedError {
         case invalidResponse
@@ -394,6 +434,7 @@ final class GameCenterStore: ObservableObject {
         case noROM
         case noDownload
         case sourceHasNoDownload
+        case unsupportedArchive
 
         var errorDescription: String? {
             switch self {
@@ -402,7 +443,8 @@ final class GameCenterStore: ObservableObject {
             case .downloadFailed: return "压缩包下载失败。"
             case .noROM: return "压缩包里没有可导入的 NES 文件。"
             case .noDownload: return "这个游戏没有找到可用的下载地址。"
-            case .sourceHasNoDownload: return "铭满游戏站只挂了目录，没有下载地址；请到精义元游或擎亿游戏下载同名游戏。"
+            case .sourceHasNoDownload: return "这个站只挂了目录，没有下载地址。"
+            case .unsupportedArchive: return "这个游戏的包是 rar 或 7z 格式，App 暂时解不了，需要自己去站点下载后转成 .nes 导入。"
             }
         }
     }
